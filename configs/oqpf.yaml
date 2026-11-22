@@ -1,0 +1,91 @@
+# OQ-PF training / evaluation configuration.
+# Every key maps to a scripts/train.py argument; CLI flags override these values.
+
+# data -----------------------------------------------------------------------
+native: true              # native 8x8 token pipeline; --legacy for the 224 path
+data_root: datasets/waam_official
+train_split: train
+val_split: val            # empty string disables validation
+patch_size: 8
+roi_dilate: 2             # context rings around the annotation RoI
+max_tokens: 8192          # cap on tokens per bead ROI item
+max_points: 32768         # cap on points per bead ROI item
+batch_size: 1             # point branch is per-sample in the first version
+roi_mode: per_instance    # one item per bead; "union" keeps the old behavior
+roi_class: 1              # primary class id used to seed bead instances
+point_include_background: true  # include ROI class-0 points in point CE/Dice
+point_norm: axis          # preserve local z instead of isotropic unit-sphere scale
+pt_use_fused: true        # full fusion: x_point + P_P + gamma * LN(F_P)
+pt_balance_ratio: 2.0     # point common:rare = 2:1
+pt_rare_classes: [2, 3, 4]  # depression, spatter, lack-of-fusion
+image_size: 224           # legacy only
+classes: configs/classes.yaml  # class names/ids/colors; num_classes derives from it
+num_workers: 0
+
+# backbones ------------------------------------------------------------------
+rgb_backbone: vit_base_patch8_224_dino
+rgb_ckpt: "checkpoints/dino_vitbase8_pretrain.pth"              # empty = timm auto-download; or a manual DINO/timm checkpoint
+rgb_pretrained: true      # false = random init (offline / dry runs)
+xyz_backbone: Point_MAE
+point_ckpt: checkpoints/pointmae_pretrain.pth
+point_pretrained: true    # false = random init + train the point backbone from scratch
+group_size: 128
+num_group: 1024
+finetune_point_blocks: 2  # last N point-transformer blocks; 0 = fully frozen
+finetune_point_stem: false  # also train the mini-PointNet encoder + pos embedding
+
+# fusion ---------------------------------------------------------------------
+grid: 28                  # DINO ViT-B/8 token grid for a 224 input
+d: 256
+latent: 128
+vae_hidden: 128
+pt_knn: 8                 # neighbours for point feature aggregation
+use_gate: false           # paper ablation; default alpha=1 precision weighting
+
+# native token local context (after rgb_proj/pt_proj, before decomposition) ---
+local_radius: 1           # fallback if the per-modality radius is unset
+local_radius_rgb: 1       # 1 -> 3x3; 0 disables RGB local mix
+local_radius_point: 2     # 2 -> 5x5 point context (sparse cloud)
+quality_radius: 1         # r_P/s_P computed on a 3x3 token neighbourhood
+local_mode: conv          # conv / mean
+local_apply_rgb: true
+local_apply_point: true
+local_scale_init: 0.1
+
+# label filtering / patch grouping -------------------------------------------
+use_label_masks: true     # only label>=1 patches enter attention and losses
+ignore_background: true   # exclude label=0 from the segmentation losses
+
+# inference plug-ins (unused during training) --------------------------------
+height_thresh_mm: 1.5     # point-cloud bead height threshold
+sdk_lib_path: ""          # VzNL RGB point-cloud SDK library (when available)
+
+# optimisation ---------------------------------------------------------------
+epochs: 30
+lr: 1.0e-3                # fusion learning rate
+point_lr: 1.0e-4          # fine-tuned point backbone learning rate
+weight_decay: 0.01
+grad_clip: 1.0
+
+# loss weights ---------------------------------------------------------------
+w_seg: 2.0
+w_cal: 0.2                # shared-feature VAE reconstruction
+w_kl: 0.0005              # weak KL: let mu_I/mu_P separate instead of collapsing
+w_quality: 0.5
+w_priv: 0.001
+w_align: 0.02
+
+# class imbalance (class ids: 0 bg, 1 bead, 2 depression, 3 spatter, 4 lack-of-fusion)
+# frame_0019 is now the validation frame and contains class 4, so all rare
+# classes participate in CE/Dice and in the balanced point sampling.
+img_class_weights: [0.5, 1.0, 4.0, 8.0, 6.0]
+pt_class_weights:  [1.0, 1.0, 8.0, 10.0, 10.0]
+
+# runtime --------------------------------------------------------------------
+device: cuda
+seed: 0
+out_dir: checkpoints/oqpf
+log_every: 10
+limit_batches: 0          # stop each epoch after N batches (debug)
+eval_only: false
+resume: ""

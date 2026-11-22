@@ -1,0 +1,21 @@
+__pycache__/
+*.py[cod]
+*.log
+
+# datasets and raw captures (not code)
+datasets/
+data/第二块板*
+data/test/
+alignment_test/
+
+# local environments / vendor binaries / generated weights
+venv/
+.venv/
+.python-version
+oqpf/VZ_SDK/
+
+# training artifacts
+checkpoints/
+save_checkpoints/
+pred_maps/
+results/

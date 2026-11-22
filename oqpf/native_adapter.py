@@ -1,0 +1,241 @@
+"""Sparse native-resolution adapter for OQ-PF.
+
+Takes the dataset's native 8x8 patches + sparse points and produces:
+
+    rgb_tokens   [B,N,768]    DINO tokens at RoI patch coordinates
+    pt_tokens    [B,N,1152]   point features aggregated into the same tokens
+    token_has_point [B,N]     at least one point in the token
+    quality      [B,N,3/1]    observed r_P / s_P on native patch points
+    point_*      per-sample lists for the point segmentation head
+
+No image resizing and no dense organized point map are involved.
+"""
+
+from __future__ import annotations
+
+import logging
+
+import torch
+import torch.nn as nn
+
+from oqpf.pfa import PatchFeatureExtractor
+from oqpf.pointnet2_utils import interpolating_points
+from oqpf.quality import observation_quality_from_points
+
+logger = logging.getLogger(__name__)
+
+
+class NativeAdapter(nn.Module):
+    def __init__(
+        self,
+        features: PatchFeatureExtractor,
+        patch_size: int = 8,
+        grid_size: tuple[int, int] = (512, 390),
+        native_hw: tuple[int, int] = (4096, 3120),
+        quality_radius: int = 1,
+        point_norm: str = "axis",
+    ):
+        super().__init__()
+        self.features = features
+        self.patch_size = int(patch_size)
+        self.grid_size = (int(grid_size[0]), int(grid_size[1]))
+        self.native_hw = (int(native_hw[0]), int(native_hw[1]))
+        self.quality_radius = int(quality_radius)
+        self.point_norm = str(point_norm)
+        self.group_size = int(
+            getattr(features.backbone.xyz_backbone, "group_size", 128)
+        )
+
+    def _normalize_points(self, xyz: torch.Tensor) -> torch.Tensor:
+        """Normalize the RoI cloud before Point-MAE.
+
+        Raw scan coordinates are hundreds of millimetres and ``z`` only spans
+        a few millimetres, so the pretrained Point-MAE sees a nearly flat plate
+        and a badly scaled positional embedding.  ``axis`` normalization keeps
+        the local height/depression signal instead of shrinking it by the XY
+        extent.
+        """
+        if self.point_norm == "none":
+            return xyz
+        center = xyz.mean(dim=0, keepdim=True)
+        centered = xyz - center
+        if self.point_norm == "unit":
+            scale = centered.norm(dim=1).max().clamp_min(1e-3)
+            return centered / scale
+        if self.point_norm == "axis":
+            std = centered.std(dim=0, unbiased=False).clamp_min(1e-3)
+            return centered / (2.0 * std)
+        raise ValueError(f"unknown point_norm: {self.point_norm}")
+
+    def forward(
+        self,
+        rgb_patches: torch.Tensor,
+        patch_coords: torch.Tensor,
+        token_mask: torch.Tensor,
+        points: list[torch.Tensor],
+        point_uv: list[torch.Tensor],
+        point_token: list[torch.Tensor],
+        point_labels: list[torch.Tensor],
+        point_valid: list[torch.Tensor],
+        img_token_valid: torch.Tensor | None = None,
+        pt_token_valid: torch.Tensor | None = None,
+        points_per_pixel: torch.Tensor | None = None,
+    ) -> dict:
+        device = rgb_patches.device
+        b, n = rgb_patches.shape[:2]
+        with torch.no_grad():
+            rgb_tokens = self.features.backbone.forward_rgb_tokens(
+                rgb_patches,
+                patch_coords,
+                token_mask=token_mask,
+                grid_size=self.grid_size,
+            )
+
+        pt_tokens = rgb_tokens.new_zeros((b, n, 1152))
+        token_has_point = torch.zeros((b, n), dtype=torch.bool, device=device)
+        r_p = rgb_tokens.new_zeros((b, n, 3))
+        s_p = rgb_tokens.new_zeros((b, n, 1))
+        point_feat_list = []
+        point_xyz_list = []
+        point_token_list = []
+
+        hw = float(self.native_hw[0] * self.native_hw[1])
+        if points_per_pixel is not None:
+            nominal = points_per_pixel.reshape(-1).to(device, dtype=torch.float32)
+        else:
+            nominal = None
+        for i in range(b):
+            xyz_raw = points[i].to(device, dtype=torch.float32).reshape(-1, 3)
+            tok = point_token[i].to(device, dtype=torch.long).reshape(-1)
+            uv = point_uv[i].to(device, dtype=torch.float64).reshape(-1, 2)
+            npts = xyz_raw.shape[0]
+            xyz = self._normalize_points(xyz_raw)
+            if npts < self.group_size:
+                logger.warning(
+                    "sample %d has %d RoI points < group_size=%d; point branch "
+                    "is skipped for this sample", i, npts, self.group_size,
+                )
+                point_feat_list.append(
+                    rgb_tokens.new_zeros((1, 1152, 0))
+                )
+                point_xyz_list.append(
+                    rgb_tokens.new_zeros((1, 0, 3))
+                )
+                point_token_list.append(tok)
+                continue
+
+            xyz_b = xyz.transpose(0, 1).unsqueeze(0)      # [1,3,N]
+            if int(getattr(self.features, "finetune_point_blocks", 0)) > 0:
+                feat_maps, center, _, _ = self.features.backbone.xyz_backbone(xyz_b)
+                per_point = interpolating_points(
+                    xyz_b, center.permute(0, 2, 1), feat_maps
+                )                                              # [1,1152,N]
+            else:
+                with torch.no_grad():
+                    feat_maps, center, _, _ = self.features.backbone.xyz_backbone(xyz_b)
+                    per_point = interpolating_points(
+                        xyz_b, center.permute(0, 2, 1), feat_maps
+                    )
+            point_feat_list.append(per_point)
+            point_xyz_list.append(xyz_b.transpose(1, 2).contiguous())
+            point_token_list.append(tok)
+
+            counts = torch.bincount(tok, minlength=n).to(pt_tokens.dtype)
+            token_has_point[i] = counts > 0
+            agg = rgb_tokens.new_zeros((1, n, 1152))
+            agg.index_add_(
+                1, tok, per_point.transpose(1, 2)
+            )
+            agg = agg / counts.clamp_min(1.0).view(1, n, 1)
+            pt_tokens[i] = agg[0]
+
+            u = uv[:, 0].floor().to(torch.long)
+            v = uv[:, 1].floor().to(torch.long)
+            nominal_value = (
+                float(nominal[i]) if nominal is not None
+                else npts / max(hw, 1.0)
+            )
+            r = self.quality_radius
+            if r > 0:
+                gy, gx = self.grid_size
+                side = (2 * r + 1) * self.patch_size
+                coords_b = patch_coords[i].to(device, dtype=torch.long)
+                lookup = torch.full(
+                    (gy * gx,), -1, dtype=torch.long, device=device
+                )
+                lookup[coords_b[:, 0] * gx + coords_b[:, 1]] = torch.arange(
+                    n, device=device
+                )
+                point_idx, target_idx, local_idx = [], [], []
+                for dy in range(-r, r + 1):
+                    for dx in range(-r, r + 1):
+                        ty = coords_b[tok, 0] + dy
+                        tx = coords_b[tok, 1] + dx
+                        inb = (ty >= 0) & (ty < gy) & (tx >= 0) & (tx < gx)
+                        key = ty.clamp(0, gy - 1) * gx + tx.clamp(0, gx - 1)
+                        target = lookup[key]
+                        valid = inb & (target >= 0)
+                        if not bool(valid.any()):
+                            continue
+                        pi = valid.nonzero(as_tuple=False).squeeze(1)
+                        ti = target[pi]
+                        top_y = (coords_b[ti, 0] - r) * self.patch_size
+                        top_x = (coords_b[ti, 1] - r) * self.patch_size
+                        ly = v[pi] - top_y
+                        lx = u[pi] - top_x
+                        inside = (
+                            (ly >= 0) & (ly < side)
+                            & (lx >= 0) & (lx < side)
+                        )
+                        if not bool(inside.any()):
+                            continue
+                        point_idx.append(pi[inside])
+                        target_idx.append(ti[inside])
+                        local_idx.append(ly[inside] * side + lx[inside])
+                if point_idx:
+                    qual = observation_quality_from_points(
+                        xyz_raw[torch.cat(point_idx)],
+                        torch.cat(target_idx),
+                        torch.cat(local_idx),
+                        num_patches=n,
+                        patch_area=side * side,
+                        nominal_per_patch=nominal_value,
+                    )
+                    r_p[i] = qual["r_P"][0].to(device)
+                    s_p[i] = qual["s_P"][0].to(device)
+                else:
+                    r_p[i, :, 1] = 1.0
+                    r_p[i, :, 2] = 1.0
+                    s_p[i, :, 0] = 2.0
+            else:
+                local = (v % self.patch_size) * self.patch_size + (
+                    u % self.patch_size
+                )
+                qual = observation_quality_from_points(
+                    xyz_raw,
+                    tok,
+                    local,
+                    num_patches=n,
+                    patch_area=self.patch_size * self.patch_size,
+                    nominal_per_patch=nominal_value,
+                )
+                r_p[i] = qual["r_P"][0].to(device)
+                s_p[i] = qual["s_P"][0].to(device)
+
+        return {
+            "rgb_tokens": rgb_tokens,
+            "pt_tokens": pt_tokens,
+            "token_mask": token_mask,
+            "patch_coords": patch_coords,
+            "grid_size": self.grid_size,
+            "token_has_point": token_has_point,
+            "img_token_valid": img_token_valid,
+            "pt_token_valid": pt_token_valid,
+            "r_P": r_p,
+            "s_P": s_p,
+            "point_feat": point_feat_list,
+            "point_xyz": point_xyz_list,
+            "point_token": point_token_list,
+            "point_labels": point_labels,
+            "point_valid": point_valid,
+        }

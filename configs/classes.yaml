@@ -1,0 +1,65 @@
+# Single source of truth for label classes.
+#
+# Used by:
+#   scripts/build_aligned_sample.py
+#   scripts/point_rgb_transpose.py
+#   scripts/visualize_label.py
+#   scripts/make_debug_sample.py
+#   scripts/train.py (num_classes)
+#   scripts/infer.py (class names in the output)
+#
+# Add a class here (and its source/labelme mappings) instead of editing code.
+
+ignore_id: 255
+ignore_color: [128, 128, 128]
+
+# Point-cloud Classification value -> model class id.
+# Current captures use the "new" convention:
+#   0 background, 1 bead, 2 defect
+# Old exports used:
+#   -100 background, 0 bead, 1 defect
+# For old files replace this block with:
+#   -100: 0
+#   0: 1
+#   1: 2
+point_value_map:
+  0: 0
+  1: 1
+  2: 2
+  3: 3
+  4: 4
+# labelme JSON "label" string -> model class id.
+# In the current captures "3" is the small circle and is treated as defect.
+# For the 5-class scheme noted in docs/classes.md (0 bg, 1 bead, 2 depression,
+# 3 spatter, 4 lack of fusion): add ids 3/4 below and change "3": 2 -> "3": 3.
+labelme_name_map:
+  "1": 1
+  "2": 2
+  "3": 3
+  "4": 4
+
+# Class ids must be contiguous from 0.
+# priority: when several labels fall into one 224 cell during point
+# rasterisation, the higher priority is kept (defect over bead over bg).
+classes:
+  - name: 背景
+    id: 0
+    color: [40, 40, 40]
+    priority: 0
+  - name: 焊道
+    id: 1
+    color: [0, 255, 0]
+    priority: 1
+  - name: 凹陷
+    id: 2
+    color: [255, 0, 0]
+    priority: 2
+  - name: 飞溅
+    id: 3
+    color: [0, 0, 255]
+    priority: 3
+  - name: 未熔合
+    id: 4
+    color: [255, 0, 255]
+    priority: 4
+

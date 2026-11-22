@@ -1,0 +1,19 @@
+# Model + data pipeline
+numpy
+Pillow
+timm
+torch
+torchvision
+tifffile
+imageio
+opencv-python
+PyYAML
+open3d
+
+# Analysis / visualisation
+matplotlib
+scikit-learn
+
+# Needed to build pointnet2_ops (see README); keep modern setuptools for
+# torch 2.x.  This Windows venv uses tests/cpu_shims instead of compiling.
+setuptools>=59.5
