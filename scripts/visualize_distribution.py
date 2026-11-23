@@ -37,7 +37,7 @@ import matplotlib.pyplot as plt  # noqa: E402
 from matplotlib.patches import Ellipse  # noqa: E402
 
 from dataset.classes import DEFAULT_PATH as CLASSES_PATH, load_classes  # noqa: E402
-from dataset.segmentation import NativePatchDataset, collate_native  # noqa: E402
+from dataset.native_dataset import NativePatchDataset, collate_native  # noqa: E402
 import infer as infer_mod  # noqa: E402
 import train as train_mod  # noqa: E402
 
@@ -134,8 +134,6 @@ def _load_checkpoint(args, cfg, sample_dir: Path):
     model_args = infer_mod._fill_missing_args(
         argparse.Namespace(**ckpt.get("args", {})), cfg.num_classes
     )
-    if not getattr(model_args, "native", False):
-        raise ValueError("this script requires a native per-instance checkpoint")
     model_args.device = str(device)
     meta = json.loads((sample_dir / "meta.json").read_text(encoding="utf-8"))
     extractor, adapter, fusion, _ = train_mod.build_components_native(

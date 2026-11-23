@@ -231,8 +231,11 @@ class TokenOQPFLoss(nn.Module):
                 ce_terms.append(F.cross_entropy(
                     logits[0][mask], target[mask], weight=w_pt_cls
                 ))
+                # CE already applies pt_class_weights; weighting Dice again
+                # double-counts the rare classes and destabilises its
+                # precision/recall balance.
                 dice_terms.append(
-                    _dice_points(logits[0], target, mask, c, w_pt_cls)
+                    _dice_points(logits[0], target, mask, c, weights=None)
                 )
         loss_pt_ce = torch.stack(ce_terms).mean() if ce_terms else zero
         loss_pt_dice = torch.stack(dice_terms).mean() if dice_terms else zero

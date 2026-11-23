@@ -1,6 +1,6 @@
-"""Real training / evaluation orchestration for OQ-PF.
+"""Training / evaluation for the native 8x8 OQ-PF pipeline.
 
-Native pipeline per sample (batch size 1; the point branch is per-sample)::
+Per sample (batch size 1; the point branch is per-sample)::
 
     native rgb_patches [N,3,8,8] + points [N_pts,3]
         -> PatchFeatureExtractor   (frozen RGB + partially unfrozen point MAE)
@@ -8,13 +8,11 @@ Native pipeline per sample (batch size 1; the point branch is per-sample)::
         -> TokenOQPFFusionBlock    (gPoE per token, 8x8 image head)
         -> TokenOQPFLoss           (token-masked L_seg + auxiliary terms)
 
-Data layout is documented in `dataset/segmentation.py`::
+Data layout is documented in `dataset/native_dataset.py`::
 
     <data-root>/<split>/<sample_id>/
         {rgb.png, img_label.png, pt_label.png, label.png,
-         points.npz, roi.npz, meta.json}
-
-The legacy 224 path remains available with `--legacy`.
+         points.npz, rois.npz, meta.json}
 
 Examples
 --------
@@ -22,28 +20,9 @@ Train with the default config (`configs/oqpf.yaml`)::
 
     python scripts/train.py
 
-Use another config and override individual values on the CLI::
-
-    python scripts/train.py --config configs/oqpf.yaml \
-        --data-root datasets/waam --latent 64
-
-The number of classes is *not* a training flag: it is derived from
-``configs/classes.yaml`` (override the file with ``--classes``).  Add classes
-there instead of editing the code.
-
 Evaluate a checkpoint::
 
     python scripts/train.py --eval-only --resume checkpoints/oqpf/best.pt
-
-Notes
------
-* Requires the M3DM environment: CUDA, ``pointnet2_ops``, ``knn_cuda``, DINO and
-  Point-MAE checkpoints.
-* ``--finetune-point-blocks 0`` keeps the point backbone fully frozen.
-* The adapter computes ``r_P = [density, hole, plane residual]`` and
-  ``s_P = w^T r_P`` from the native patch points. Only ``s_P`` is forwarded to
-  the fusion block, where it is passed through to the losses; the fusion's
-  forward computation uses the predicted ``s_hat``.
 """
 
 from __future__ import annotations
@@ -65,8 +44,6 @@ from dataset.classes import DEFAULT_PATH as CLASSES_PATH, load_classes
 
 
 DEFAULT_CONFIG = Path(__file__).resolve().parents[1] / "configs" / "oqpf.yaml"
-
-
 def load_config(path: Path) -> dict:
     import yaml
 
@@ -79,15 +56,12 @@ def load_config(path: Path) -> dict:
     return cfg
 
 
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="OQ-PF training / evaluation")
     p.add_argument("--config", default=str(DEFAULT_CONFIG), type=str,
                    help="YAML config; CLI flags override its values")
     # data
-    p.add_argument("--native", dest="native", action="store_true", default=True,
-                   help="native-resolution 8x8 token pipeline (default)")
-    p.add_argument("--legacy", dest="native", action="store_false",
-                   help="use the old 224 resized pipeline")
     p.add_argument("--patch-size", default=8, type=int)
     p.add_argument("--roi-dilate", default=2, type=int)
     p.add_argument("--max-tokens", default=8192, type=int)
@@ -138,7 +112,6 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--train-split", default="train", type=str)
     p.add_argument("--val-split", default="val", type=str,
                    help="set to an empty string to skip validation")
-    p.add_argument("--image-size", default=224, type=int)
     p.add_argument("--classes", default=str(CLASSES_PATH), type=str,
                    help="class definition YAML; num_classes is derived from it")
     p.add_argument("--num-workers", default=0, type=int)
@@ -153,7 +126,8 @@ def build_parser() -> argparse.ArgumentParser:
                    action="store_false",
                    help="randomly initialise the RGB backbone (offline / dry runs)")
     p.add_argument("--xyz-backbone", default="Point_MAE", type=str)
-    p.add_argument("--point-ckpt", default="checkpoints/pointmae_pretrain.pth", type=str)
+    p.add_argument("--point-ckpt", default="checkpoints/pointmae_pretrain.pth",
+                   type=str)
     p.add_argument("--point-pretrained", dest="point_pretrained",
                    action="store_true", default=True,
                    help="load the Point-MAE/Point-BERT checkpoint (default)")
@@ -167,8 +141,6 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--finetune-point-stem", action="store_true",
                    help="also train the mini-PointNet encoder and positional embedding")
     # fusion
-    p.add_argument("--grid", default=28, type=int,
-                   help="patch grid; 28 matches the DINO ViT-B/8 token grid")
     p.add_argument("--d", default=256, type=int)
     p.add_argument("--latent", default=128, type=int)
     p.add_argument("--vae-hidden", default=128, type=int)
@@ -176,23 +148,6 @@ def build_parser() -> argparse.ArgumentParser:
                    help="neighbours for the point kNN feature aggregation")
     p.add_argument("--use-gate", action="store_true",
                    help="enable the learned gPoE gate (paper ablation; default off)")
-    # label filtering / patch grouping
-    p.add_argument("--use-label-masks", dest="use_label_masks",
-                   action="store_true", default=True,
-                   help="only annotated patches (label>=1) enter attention / loss")
-    p.add_argument("--no-label-masks", dest="use_label_masks",
-                   action="store_false",
-                   help="disable label filtering (debug / ablation)")
-    p.add_argument("--ignore-background", dest="ignore_background",
-                   action="store_true", default=True,
-                   help="exclude label=0 from the segmentation losses")
-    p.add_argument("--no-ignore-background", dest="ignore_background",
-                   action="store_false")
-    # inference-only plug-ins (unused while training)
-    p.add_argument("--height-thresh-mm", default=1.5, type=float,
-                   help="point-cloud bead height threshold for inference masks")
-    p.add_argument("--sdk-lib-path", default="", type=str,
-                   help="path to the VzNL RGB point-cloud SDK library (optional)")
     # optimisation
     p.add_argument("--epochs", default=100, type=int)
     p.add_argument("--lr", default=1e-3, type=float)
@@ -221,8 +176,6 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--eval-only", action="store_true")
     p.add_argument("--resume", default="", type=str)
     return p
-
-
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     """Load YAML defaults, then let CLI flags override them."""
     pre = argparse.ArgumentParser(add_help=False)
@@ -257,93 +210,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return args
 
 
-def build_loaders(args: argparse.Namespace):
-    from torch.utils.data import DataLoader
-
-    from dataset.segmentation import build_dataset, collate_single
-
-    train_set = build_dataset(
-        args.data_root, args.train_split, args.image_size, require_label=True
-    )
-    train_loader = DataLoader(
-        train_set,
-        batch_size=1,
-        shuffle=True,
-        num_workers=args.num_workers,
-        collate_fn=collate_single,
-        pin_memory=False,
-    )
-
-    val_loader = None
-    if args.val_split:
-        try:
-            val_set = build_dataset(
-                args.data_root, args.val_split, args.image_size, require_label=True
-            )
-            val_loader = DataLoader(
-                val_set,
-                batch_size=1,
-                shuffle=False,
-                num_workers=args.num_workers,
-                collate_fn=collate_single,
-                pin_memory=False,
-            )
-        except FileNotFoundError:
-            print(f"[warn] no '{args.val_split}' split under {args.data_root}; "
-                  f"validation disabled")
-    return train_loader, val_loader
-
-
-def build_components(args: argparse.Namespace, device: torch.device):
-    from oqpf.adapter import M3DMAdapter
-    from oqpf.fusion import OQPFFusionBlock
-    from oqpf.losses import OQPFLoss
-    from oqpf.pfa import PatchFeatureExtractor
-
-    extractor = PatchFeatureExtractor(
-        device=device,
-        rgb_backbone_name=args.rgb_backbone,
-        rgb_ckpt_path=args.rgb_ckpt,
-        rgb_pretrained=args.rgb_pretrained,
-        xyz_backbone_name=args.xyz_backbone,
-        group_size=args.group_size,
-        num_group=args.num_group,
-        point_ckpt_path=args.point_ckpt,
-        point_pretrained=args.point_pretrained,
-        finetune_point_blocks=args.finetune_point_blocks,
-        finetune_point_stem=args.finetune_point_stem,
-    ).to(device)
-    if args.image_size % args.grid != 0:
-        raise ValueError(
-            f"image_size ({args.image_size}) must be divisible by grid ({args.grid})"
-        )
-    adapter = M3DMAdapter(
-        extractor,
-        image_size=args.image_size,
-        grid=args.grid,
-        stride=args.image_size // args.grid,
-    )
-
-    fusion = OQPFFusionBlock(
-        num_classes=args.num_classes,
-        d=args.d,
-        latent=args.latent,
-        vae_hidden=args.vae_hidden,
-        pt_knn=args.pt_knn,
-        use_gate=args.use_gate,
-    ).to(device)
-
-    criterion = OQPFLoss(
-        w_seg=args.w_seg,
-        w_cal=args.w_cal,
-        w_kl=args.w_kl,
-        w_quality=args.w_quality,
-        w_priv=args.w_priv,
-        w_align=args.w_align,
-    )
-    return extractor, adapter, fusion, criterion
-
-
 def build_optimizer(extractor, fusion, args: argparse.Namespace):
     fusion_params = [p for p in fusion.parameters() if p.requires_grad]
     groups = [{"params": fusion_params, "lr": args.lr}]
@@ -355,102 +221,6 @@ def build_optimizer(extractor, fusion, args: argparse.Namespace):
         groups.append({"params": point_params, "lr": args.point_lr})
 
     return torch.optim.AdamW(groups, weight_decay=args.weight_decay)
-
-
-def move_to_device(batch: dict, device: torch.device) -> dict:
-    out = {
-        "rgb": batch["rgb"].to(device, non_blocking=True),
-        "organized_pc": batch["organized_pc"].to(device, non_blocking=True),
-        "label": batch["label"].to(device, non_blocking=True),
-        "name": batch["name"],
-    }
-    for key in ("img_label", "pt_label"):
-        if key in batch:
-            out[key] = batch[key].to(device, non_blocking=True)
-    return out
-
-
-def run_forward(batch, extractor, adapter, fusion, device, args, sample: bool):
-    """Shared forward used by train and eval.
-
-    Returns ``(out, img_labels, pt_labels, valid_img, valid_pt, valid_patch)``.
-    The valid masks are ``None`` when label filtering is disabled.
-    """
-    rgb = batch["rgb"]
-    organized_pc = batch["organized_pc"]
-    label = batch["label"]
-    # Optional modality-specific annotations; fall back to the unified label.
-    img_label = batch.get("img_label", label)
-    pt_label = batch.get("pt_label", label)
-
-    if args.use_label_masks:
-        img_ann = (img_label >= 1).unsqueeze(0)      # [1,S,S]
-        pt_ann = (pt_label >= 1).unsqueeze(0)        # [1,S,S]
-    else:
-        img_ann = None
-        pt_ann = None
-
-    patches = adapter(
-        rgb.unsqueeze(0),
-        organized_pc.unsqueeze(0),
-        img_ann=img_ann,
-        pt_ann=pt_ann,
-        mode="train",
-    )
-
-    # Frozen extraction returns CPU tensors; fine-tuned extraction stays on GPU.
-    rgb_patch = patches["rgb_patch"].to(device)
-    pt_patch = patches["pt_patch"].to(device)
-    point_patch_idx = patches["point_patch_idx"].to(device)
-    flat_idx = patches["point_idx"].to(device)
-    # Observed badness only; the fusion uses the predicted s_hat internally.
-    s_P = patches["s_P"].to(device)
-    point_feat = patches["point_feat"].to(device)
-    point_grid = patches["point_grid"].to(device)
-    point_xyz = patches["point_xyz"].to(device)
-
-    patch_valid = patches["union_patch"].to(device) if args.use_label_masks else None
-    point_valid = patches["point_valid"].to(device) if args.use_label_masks else None
-
-    out = fusion(
-        rgb_patch,
-        pt_patch,
-        point_patch_idx,
-        h4=args.grid,
-        w4=args.grid,
-        img_size=args.image_size,
-        quality=s_P,
-        point_feat=point_feat,
-        point_grid=point_grid,
-        point_xyz=point_xyz,
-        sample=sample,
-        patch_valid=patch_valid,
-        point_valid=point_valid,
-    )
-
-    img_labels = img_label.unsqueeze(0)                  # [1,S,S]
-    pt_labels = pt_label.reshape(-1)[flat_idx].unsqueeze(0)  # [1,N]
-
-    if args.use_label_masks and args.ignore_background:
-        valid_img = patches["img_mask_224"].to(device)   # [1,1,S,S]
-        valid_pt = point_valid                           # [1,N]
-    else:
-        valid_img = None
-        valid_pt = None
-    valid_patch = patch_valid
-
-    return out, img_labels, pt_labels, valid_img, valid_pt, valid_patch
-
-
-def check_labels(label: torch.Tensor, num_classes: int, name: str) -> None:
-    lo = int(label.min())
-    hi = int(label.max())
-    if lo < 0 or hi >= num_classes:
-        raise ValueError(
-            f"sample '{name}' has label range [{lo},{hi}], "
-            f"expected [0,{num_classes - 1}]; add the class to "
-            f"configs/classes.yaml (or pass --classes)"
-        )
 
 
 def confusion(
@@ -471,7 +241,9 @@ def confusion(
     return cm.reshape(num_classes, num_classes).double()
 
 
-def miou_f1(cm: torch.Tensor) -> tuple[float, float]:
+def miou_f1(
+    cm: torch.Tensor, ignore_background: bool = False
+) -> tuple[float, float]:
     cm = cm.double()
     tp = cm.diag()
     fp = cm.sum(0) - tp
@@ -480,6 +252,9 @@ def miou_f1(cm: torch.Tensor) -> tuple[float, float]:
     # with no samples (e.g. class 4 today) must not enter mIoU just because the
     # model happened to predict it somewhere.
     present = cm.sum(1) > 0
+    if ignore_background:
+        present = present.clone()
+        present[0] = False
     iou = tp / (tp + fp + fn).clamp_min(1.0)
     f1 = 2.0 * tp / (2.0 * tp + fp + fn).clamp_min(1.0)
     if not bool(present.any()):
@@ -487,115 +262,12 @@ def miou_f1(cm: torch.Tensor) -> tuple[float, float]:
     return float(iou[present].mean()), float(f1[present].mean())
 
 
-def train_one_epoch(
-    loader, extractor, adapter, fusion, criterion, optimizer, device, args, epoch
-):
-    extractor.train()
-    fusion.train()
-
-    running = defaultdict(float)
-    steps = 0
-    start = time.time()
-
-    for step, raw_batch in enumerate(loader):
-        if args.limit_batches and step >= args.limit_batches:
-            break
-        batch = move_to_device(raw_batch, device)
-        check_labels(batch["label"], args.num_classes, batch["name"])
-        for key in ("img_label", "pt_label"):
-            if key in batch:
-                check_labels(batch[key], args.num_classes, f"{batch['name']}:{key}")
-
-        out, img_labels, pt_labels, valid_img, valid_pt, valid_patch = run_forward(
-            batch, extractor, adapter, fusion, device, args, sample=True
-        )
-        losses = criterion(
-            out, img_labels, pt_labels,
-            valid_img=valid_img, valid_pt=valid_pt, valid_patch=valid_patch,
-        )
-
-        optimizer.zero_grad(set_to_none=True)
-        losses["total"].backward()
-        if args.grad_clip > 0:
-            torch.nn.utils.clip_grad_norm_(
-                [p for group in optimizer.param_groups for p in group["params"]],
-                args.grad_clip,
-            )
-        optimizer.step()
-
-        for key, value in losses.items():
-            running[key] += float(value.detach())
-        steps += 1
-
-        if args.log_every and step % args.log_every == 0:
-            msg = " ".join(f"{k}={v / steps:.4f}" for k, v in running.items())
-            print(f"[epoch {epoch:03d} step {step:04d}] {msg}")
-
-    elapsed = time.time() - start
-    avg = {k: v / max(steps, 1) for k, v in running.items()}
-    avg["seconds"] = elapsed
-    return avg
-
-
-@torch.no_grad()
-def evaluate(loader, extractor, adapter, fusion, criterion, device, args):
-    extractor.eval()
-    fusion.eval()
-
-    n_cls = args.num_classes
-    cm_img = torch.zeros(n_cls, n_cls, dtype=torch.float64)
-    cm_pt = torch.zeros(n_cls, n_cls, dtype=torch.float64)
-    running = defaultdict(float)
-    steps = 0
-
-    for step, raw_batch in enumerate(loader):
-        if args.limit_batches and step >= args.limit_batches:
-            break
-        batch = move_to_device(raw_batch, device)
-        check_labels(batch["label"], args.num_classes, batch["name"])
-        for key in ("img_label", "pt_label"):
-            if key in batch:
-                check_labels(batch[key], args.num_classes, f"{batch['name']}:{key}")
-
-        out, img_labels, pt_labels, valid_img, valid_pt, valid_patch = run_forward(
-            batch, extractor, adapter, fusion, device, args, sample=False
-        )
-        losses = criterion(
-            out, img_labels, pt_labels,
-            valid_img=valid_img, valid_pt=valid_pt, valid_patch=valid_patch,
-        )
-        for key, value in losses.items():
-            running[key] += float(value.detach())
-        steps += 1
-
-        img_pred = out["img_logits"].argmax(1)[0]      # [S,S]
-        pt_pred = out["pt_logits"].argmax(-1)[0]       # [N]
-        img_valid = valid_img[0, 0] if valid_img is not None else None
-        pt_valid = valid_pt[0] if valid_pt is not None else None
-        cm_img += confusion(img_pred, img_labels[0], n_cls, valid=img_valid).cpu()
-        cm_pt += confusion(pt_pred, pt_labels[0], n_cls, valid=pt_valid).cpu()
-
-    miou_i, f1_i = miou_f1(cm_img)
-    miou_p, f1_p = miou_f1(cm_pt)
-    avg = {k: v / max(steps, 1) for k, v in running.items()}
-    avg.update(
-        {
-            "img_miou": miou_i,
-            "img_f1": f1_i,
-            "pt_miou": miou_p,
-            "pt_f1": f1_p,
-            "mean_miou": 0.5 * (miou_i + miou_p),
-        }
-    )
-    return avg
-
-
 def save_checkpoint(
-    path: Path, extractor, fusion, optimizer, epoch, best, args
+    path: Path, extractor, fusion, optimizer, epoch, best_fg, args
 ):
     ckpt = {
         "epoch": epoch,
-        "best_mean_miou": best,
+        "best_fg_miou": best_fg,
         "fusion": fusion.state_dict(),
         "optimizer": optimizer.state_dict(),
         "args": vars(args),
@@ -624,7 +296,7 @@ def load_checkpoint(path: str, extractor, fusion, optimizer=None):
 def build_native_loaders(args):
     from torch.utils.data import DataLoader
 
-    from dataset.segmentation import build_native_dataset, collate_native
+    from dataset.native_dataset import build_native_dataset, collate_native
 
     train_set = build_native_dataset(
         args.data_root,
@@ -944,8 +616,17 @@ def evaluate_native(
         )
     frame_i, frame_i_f1 = miou_f1(cm_img_frame)
     frame_p, frame_p_f1 = miou_f1(cm_pt_frame)
+    # Model selection uses foreground-only mIoU: background dominates the
+    # pixel/point counts and otherwise chooses an early background-heavy epoch.
+    frame_i_fg, frame_i_fg_f1 = miou_f1(
+        cm_img_frame, ignore_background=True
+    )
+    frame_p_fg, frame_p_fg_f1 = miou_f1(
+        cm_pt_frame, ignore_background=True
+    )
     roi_i = float(np.mean(roi_img)) if roi_img else 0.0
     roi_p = float(np.mean(roi_pt)) if roi_pt else 0.0
+    fg_miou = 0.5 * (frame_i_fg + frame_p_fg)
 
     avg = {k: v / max(steps, 1) for k, v in running.items()}
     avg.update({
@@ -959,7 +640,15 @@ def evaluate_native(
         "frame_pt_miou": frame_p,
         "frame_pt_f1": frame_p_f1,
         "frame_mean_miou": 0.5 * (frame_i + frame_p),
-        # aliases used by the training loop
+        # foreground-only frame metrics (classes 1..4; class 0 excluded)
+        "frame_img_fg_miou": frame_i_fg,
+        "frame_img_fg_f1": frame_i_fg_f1,
+        "frame_pt_fg_miou": frame_p_fg,
+        "frame_pt_fg_f1": frame_p_fg_f1,
+        "fg_img_miou": frame_i_fg,
+        "fg_pt_miou": frame_p_fg,
+        "fg_miou": fg_miou,
+        # aliases used by the training loop / logging
         "img_miou": frame_i,
         "img_f1": frame_i_f1,
         "pt_miou": frame_p,
@@ -986,11 +675,11 @@ def main_native(args) -> None:
     optimizer = build_optimizer(extractor, fusion, args)
 
     start_epoch = 0
-    best = -1.0
+    best_fg = -1.0
     if args.resume:
         ckpt = load_checkpoint(args.resume, extractor, fusion, optimizer)
         start_epoch = int(ckpt.get("epoch", -1)) + 1
-        best = float(ckpt.get("best_mean_miou", -1.0))
+        best_fg = float(ckpt.get("best_fg_miou", -1.0))
 
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -1022,82 +711,25 @@ def main_native(args) -> None:
             print(f"[epoch {epoch:03d}] val " + json.dumps(
                 {k: round(v, 4) for k, v in val_metrics.items()}
             ))
-            score = val_metrics["mean_miou"]
-            if score > best:
-                best = score
+            score = val_metrics["fg_miou"]
+            if score > best_fg:
+                best_fg = score
                 save_checkpoint(
                     out_dir / "best.pt", extractor, fusion, optimizer,
-                    epoch, best, args,
+                    epoch, best_fg, args,
+                )
+                print(
+                    f"[epoch {epoch:03d}] saved best.pt "
+                    f"(fg_miou={best_fg:.4f})"
                 )
         save_checkpoint(
-            out_dir / "last.pt", extractor, fusion, optimizer, epoch, best, args
+            out_dir / "last.pt", extractor, fusion, optimizer, epoch,
+            best_fg, args,
         )
 
 
 def main() -> None:
-    args = parse_args()
-    if getattr(args, "native", True):
-        main_native(args)
-        return
-
-    if args.device.startswith("cuda") and not torch.cuda.is_available():
-        raise RuntimeError("CUDA device requested but torch.cuda.is_available() is False")
-    device = torch.device(args.device)
-    torch.manual_seed(args.seed)
-    if device.type == "cuda":
-        torch.cuda.manual_seed_all(args.seed)
-
-    if args.eval_only and not args.resume:
-        raise ValueError("--eval-only requires --resume")
-
-    train_loader, val_loader = build_loaders(args)
-    extractor, adapter, fusion, criterion = build_components(args, device)
-    optimizer = build_optimizer(extractor, fusion, args)
-
-    start_epoch = 0
-    best = -1.0
-    if args.resume:
-        ckpt = load_checkpoint(args.resume, extractor, fusion, optimizer)
-        start_epoch = int(ckpt.get("epoch", -1)) + 1
-        best = float(ckpt.get("best_mean_miou", -1.0))
-        print(f"[resume] {args.resume} epoch={start_epoch} best={best:.4f}")
-
-    out_dir = Path(args.out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / "args.json").write_text(json.dumps(vars(args), indent=2), encoding="utf-8")
-
-    if args.eval_only:
-        if val_loader is None:
-            raise RuntimeError("--eval-only needs a validation split")
-        metrics = evaluate(val_loader, extractor, adapter, fusion, criterion, device, args)
-        print("[eval] " + json.dumps(metrics, indent=2))
-        return
-
-    for epoch in range(start_epoch, args.epochs):
-        train_metrics = train_one_epoch(
-            train_loader, extractor, adapter, fusion, criterion, optimizer,
-            device, args, epoch,
-        )
-        print(f"[epoch {epoch:03d}] train " + json.dumps(
-            {k: round(v, 4) for k, v in train_metrics.items()}
-        ))
-
-        if val_loader is not None:
-            val_metrics = evaluate(
-                val_loader, extractor, adapter, fusion, criterion, device, args
-            )
-            print(f"[epoch {epoch:03d}] val " + json.dumps(
-                {k: round(v, 4) for k, v in val_metrics.items()}
-            ))
-            score = val_metrics["mean_miou"]
-            if score > best:
-                best = score
-                save_checkpoint(out_dir / "best.pt", extractor, fusion, optimizer,
-                                epoch, best, args)
-                print(f"[epoch {epoch:03d}] saved best.pt (mean_miou={best:.4f})")
-
-        save_checkpoint(out_dir / "last.pt", extractor, fusion, optimizer,
-                        epoch, best, args)
+    main_native(parse_args())
 
 
 if __name__ == "__main__":

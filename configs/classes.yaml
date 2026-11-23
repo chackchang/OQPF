@@ -39,7 +39,7 @@ labelme_name_map:
   "4": 4
 
 # Class ids must be contiguous from 0.
-# priority: when several labels fall into one 224 cell during point
+# priority: when several labels fall into one native 8x8 token during point
 # rasterisation, the higher priority is kept (defect over bead over bg).
 classes:
   - name: 背景

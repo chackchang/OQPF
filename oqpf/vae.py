@@ -8,7 +8,7 @@ The structure follows the shared/private multimodal VAE of Martens & Yau
 * the decoder reconstructs that modality's feature from the posterior mean.
 
 In OQ-PF the VAE acts on the *shared* feature only. Private features stay
-deterministic in `fusion.py` and are never passed through a VAE, matching the
+deterministic in `native_fusion.py` and are never passed through a VAE, matching the
 method's shared/private split.
 
 The image posterior predicts a diagonal variance, following the reference
@@ -122,7 +122,7 @@ class SharedPrivateVAE(nn.Module):
     """Two per-modality shared-feature VAEs.
 
     The private stream is deliberately not part of this module: it is
-    deterministic and lives in `fusion.py`.
+    deterministic and lives in `native_fusion.py`.
     """
 
     def __init__(self, dim: int, latent: int, hidden: int = 128):

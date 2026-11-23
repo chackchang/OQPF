@@ -15,66 +15,39 @@ repository; OQ-PF replaces them with a single probabilistic patch-fusion block.
 ├── oqpf/                  # ★ all model code: this is the method
 │   ├── backbones.py       # DINO ViT-B/8 + Point-MAE/Point-BERT point backbone
 │   ├── pointnet2_utils.py # point interpolation helpers used by PFA
+│   ├── point_ops.py       # kNN helpers + point feature propagation
 │   ├── pfa.py             # PFA: group features -> per-point aligned features
 │   ├── quality.py         # native patch points -> r_P = [density, hole, residual]
 │   ├── vae.py             # per-modality shared-feature VAE (encoder/decoder)
 │   ├── native_adapter.py  # native 8x8 tokens + point aggregation + r_P/s_P
 │   ├── local_mix.py       # sparse 3x3/5x5 token context
 │   ├── native_fusion.py   # per-token shared/private, gPoE, 8x8 head
-│   ├── native_losses.py   # token-masked losses
-│   ├── adapter.py         # legacy 224 adapter (--legacy)
-│   ├── fusion.py          # legacy fusion block
-│   └── losses.py          # legacy losses
-├── data/                  # datasets and preprocessing (auxiliary)
-│   ├── segmentation.py    # paired RGB + organized point cloud + label loader
-│   ├── dataset.py         # M3DM MVTec-3D / Eyecandies anomaly loader
-│   ├── mvtec3d_util.py
-│   └── preprocessing.py
+│   └── native_losses.py   # token-masked losses
+├── dataset/               # native-resolution WAAM data
+│   ├── classes.py         # class ids / names / colours
+│   ├── native_dataset.py  # RGB patches + sparse points + per-bead ROIs
+│   ├── native_roi.py      # 8x8 grid, ROI instances, point-token mapping
+│   └── labelme.py         # labelme JSON -> label map
 ├── scripts/               # entry points
-│   ├── smoke_test.py      # random-tensor block/loss check
-│   ├── train_oqpf.py      # synthetic training step
-│   ├── dry_run.py         # synthetic image+cloud end-to-end CPU check
-│   ├── train.py           # real data orchestration (train / eval)
-│   └── preprocess_eyecandies.py
+│   ├── build_aligned_sample.py
+│   ├── point_rgb_transpose.py
+│   ├── train.py           # native training / evaluation
+│   ├── infer.py           # native per-ROI inference
+│   ├── eval_point_detail.py
+│   └── visualize_*.py
 ├── tests/cpu_shims/       # CPU stand-ins for pointnet2_ops / knn_cuda
 ├── configs/
-│   └── oqpf.yaml          # all training / evaluation hyperparameters
+│   ├── oqpf.yaml          # all training / evaluation hyperparameters
+│   └── classes.yaml       # class definition
 ├── docs/OQPF.md           # data flow and caveats
 ├── requirements.txt
 └── LICENSE
 ```
 
-## Quick start (torch only)
+## Environment
 
-```bash
-pip install torch
-python scripts/smoke_test.py
-python scripts/train_oqpf.py --steps 5
-```
-
-Both use random tensors and do **not** need `pointnet2_ops` / `knn_cuda`.
-
-## CPU dry run (synthetic image + point cloud)
-
-```bash
-pip install timm
-python scripts/dry_run.py
-```
-
-This is the legacy 224-resized check. The native path is
-`PatchFeatureExtractor → NativeAdapter → TokenOQPFFusionBlock →
-TokenOQPFLoss`; `tests/cpu_shims` stands in for the CUDA-only
-`pointnet2_ops` / `knn_cuda` kernels. Both check shapes/devices/label
-alignment, not accuracy.
-
-## Data (auxiliary)
-
-```bash
-python data/preprocessing.py datasets/mvtec3d/
-python scripts/preprocess_eyecandies.py --help
-```
-
-Put downloaded MVTec-3D AD / Eyecandies data under `datasets/`.
+The full pipeline needs PyTorch + CUDA, the `pointnet2_ops` and `knn_cuda`
+extensions, and the DINO / Point-MAE checkpoints under `checkpoints/`.
 
 ## Real training
 
@@ -99,9 +72,9 @@ Native data layout (`scripts/build_aligned_sample.py`):
     rgb.png          # original resolution, e.g. 4096x3120
     img_label.png    # labelme labels at original resolution
     pt_label.png     # point labels at original resolution
-    label.png        # merged labels (point wins; image-only classes copied)
+    label.png        # union labels (image base + point foreground overlay)
     points.npz       # xyz, uv, label, point_token (sparse cloud)
-    roi.npz          # union RoI coords + per-modality masks (legacy/fallback)
+    roi.npz          # union RoI coords + masks (fallback when rois.npz is absent)
     rois.npz         # per-bead roi_id map, coords, token_roi, masks
     meta.json        # width/height/patch_size/grid/roi_dilate/roi_instances
 ```
@@ -179,9 +152,6 @@ python scripts/build_aligned_sample.py \
   --calib alignment_test/calib.npz --calib-map alignment_test/calib_map.npy \
   --out-dir datasets/waam_official/train/frame_0001
 ```
-
-The old 224-resized dataset is backed up under
-`datasets/waam_official_backup_224/`.
 
 ## Credits
 

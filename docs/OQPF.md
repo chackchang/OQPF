@@ -22,13 +22,14 @@ included.
   uses a mean plus quality-derived scalar variance. Encoder and decoder are the
   reference's two-layer MLPs (`hidden=128`, LeakyReLU). Private features stay
   deterministic and are not part of the VAE.
-- `oqpf/adapter.py` — PFA output → aligned 28×28 RGB/point tokens (DINO ViT-B/8
-  token grid), a point→patch index, `r_P`/`s_P`, and the union token-dropping
-  masks.
-- `oqpf/fusion.py` — OQ-PF block: shared/private heads, image and point
+- `oqpf/native_adapter.py` — native RGB patches + projected points → per-token
+  RGB/point features, point→token indices, `r_P`/`s_P`, and the token masks.
+- `oqpf/native_fusion.py` — OQ-PF block: shared/private heads, image and point
   posteriors, quality-calibrated point variance, gPoE, private gated residual,
-  image/point mask heads.
-- `oqpf/losses.py` — `L_seg`, `L_cal`, `L_KL`, `L_quality`, `L_priv`,
+  8×8 image head and per-point head.
+- `oqpf/point_ops.py` — kNN helpers and point feature propagation shared by the
+  native point head.
+- `oqpf/native_losses.py` — `L_seg`, `L_cal`, `L_KL`, `L_quality`, `L_priv`,
   `L_align`. `L_cal` reconstructs **each** shared feature from its own VAE
   posterior mean: `||S_I - Dec_I(mu_I)||^2 + ||S_P - Dec_P(mu_P)||^2`, and the
   two terms are computed and logged separately (`cal_img`, `cal_pt`).
@@ -64,33 +65,26 @@ Native patches (no resize) + point projection
 
 ## Run
 
-The smoke test and synthetic training loop need only `torch`:
-
 ```bash
-python scripts/smoke_test.py
-python scripts/train_oqpf.py --steps 5
-```
-
-For an end-to-end check through the real backbone/adapter/fusion path on CPU
-(random weights, synthetic image + organized point cloud), use:
-
-```bash
-pip install timm
-python scripts/dry_run.py
+python scripts/train.py
+python scripts/train.py --eval-only --resume checkpoints/oqpf/best.pt
+python scripts/infer.py --checkpoint checkpoints/oqpf/best.pt \
+    --sample-dir datasets/waam_official/val/frame_0019
 ```
 
 `tests/cpu_shims` substitutes pure-torch versions of the `pointnet2_ops` and
 `knn_cuda` kernels. This verifies shapes, devices and label alignment; it does
 not indicate segmentation quality.
 
-The real orchestration is `scripts/train.py`; it uses the loader contract in
-`data/segmentation.py`:
+The real orchestration is `scripts/train.py`; it uses the loader in
+`dataset/native_dataset.py`:
 
 ```
 <data-root>/<split>/<sample_id>/
     rgb.png, img_label.png, pt_label.png, label.png   # native resolution
     points.npz                                        # xyz, uv, label, point_token
-    roi.npz                                           # 8x8 RoI coords + masks
+    roi.npz                                           # union RoI fallback
+    rois.npz                                          # per-bead RoI instances
     meta.json
 ```
 
@@ -154,30 +148,21 @@ in the original M3DM loader) is the practical starting point.
    `forward_rgb_features`; it is now `reshape(x.shape[0], ...)`, but the
    original dataset is single-sample, so a batched loader is still needed.
 4. **Patch stride**: the native grid is `H/8 × W/8` (e.g. 512×390) with
-   stride 8; the legacy 224 path uses 28×28,
-   matching the DINO ViT-B/8 token grid. If you change the input size, update
-   `h4/w4`, the DINO token grid and the point→patch mapping in `adapter.py`.
-5. **Quality vector**: `oqpf/quality.py` groups the *native* 3D points of the
-   organized cloud by patch (`organized_pc_patch_points`) and computes
-   `r_P = [density, hole fraction, plane residual]` on those points, then
+   stride 8. If the patch size changes, update the grid and point→patch mapping
+   in `dataset/native_roi.py` and `oqpf/native_adapter.py` together.
+5. **Quality vector**: `oqpf/quality.py` groups the *native* 3D points by patch
+   and computes `r_P = [density, hole fraction, plane residual]`, then
    `s_P = w^T r_P` with fixed weights `(-1, 1, 1)`.
-   - `density` = points in the patch / expected points of a full patch
-     (`patch_area * H*W / image_size^2`), so it is comparable across native
-     resolutions.
+   - `density` = points in the patch / expected points of a full patch.
    - `hole` = `1 - occupied local pixels / patch_area`; a local pixel counts
      once even if several native points project onto it.
    - `residual` = `sqrt(lambda_min) / rms_radius` of the patch PCA fit; patches
      with fewer than 3 points get 1.0.
 
-   The dataset returns the point cloud at its native resolution;
-   `M3DMAdapter` resizes a *copy* to the model input size for PFA only. This
-   matters: when the native cloud is finer than 224, resampling hides
-   sub-pixel sparsity, while the point-based density still sees it (e.g. half
-   the native pixels present gives `density=0.5, hole=0`).
-   `s_P` is a passthrough: the fusion computes with the predicted `s_hat` only
-   (variance and point gate), and `s_P` reaches `L_quality` through the output
-   dict. `fusion.py` still has an occupancy fallback when `quality=None`, used
-   by the random-tensor smoke test.
+   The native pipeline keeps the cloud at its original resolution; no 224
+   resampling is involved. `s_P` is a passthrough: the fusion computes with
+   the predicted `s_hat` only (variance and point gate), and `s_P` reaches
+   `L_quality` through the output dict.
 6. **Naming**: the code calls the fusion `gPoE`; the method draft also uses the
    name CMDF for the same generalized product of experts. Keep one name in the
    final paper.

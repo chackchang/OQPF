@@ -2,7 +2,6 @@
 # Every key maps to a scripts/train.py argument; CLI flags override these values.
 
 # data -----------------------------------------------------------------------
-native: true              # native 8x8 token pipeline; --legacy for the 224 path
 data_root: datasets/waam_official
 train_split: train
 val_split: val            # empty string disables validation
@@ -18,7 +17,6 @@ point_norm: axis          # preserve local z instead of isotropic unit-sphere sc
 pt_use_fused: true        # full fusion: x_point + P_P + gamma * LN(F_P)
 pt_balance_ratio: 2.0     # point common:rare = 2:1
 pt_rare_classes: [2, 3, 4]  # depression, spatter, lack-of-fusion
-image_size: 224           # legacy only
 classes: configs/classes.yaml  # class names/ids/colors; num_classes derives from it
 num_workers: 0
 
@@ -35,7 +33,6 @@ finetune_point_blocks: 2  # last N point-transformer blocks; 0 = fully frozen
 finetune_point_stem: false  # also train the mini-PointNet encoder + pos embedding
 
 # fusion ---------------------------------------------------------------------
-grid: 28                  # DINO ViT-B/8 token grid for a 224 input
 d: 256
 latent: 128
 vae_hidden: 128
@@ -51,14 +48,6 @@ local_mode: conv          # conv / mean
 local_apply_rgb: true
 local_apply_point: true
 local_scale_init: 0.1
-
-# label filtering / patch grouping -------------------------------------------
-use_label_masks: true     # only label>=1 patches enter attention and losses
-ignore_background: true   # exclude label=0 from the segmentation losses
-
-# inference plug-ins (unused during training) --------------------------------
-height_thresh_mm: 1.5     # point-cloud bead height threshold
-sdk_lib_path: ""          # VzNL RGB point-cloud SDK library (when available)
 
 # optimisation ---------------------------------------------------------------
 epochs: 30
@@ -79,7 +68,7 @@ w_align: 0.02
 # frame_0019 is now the validation frame and contains class 4, so all rare
 # classes participate in CE/Dice and in the balanced point sampling.
 img_class_weights: [0.5, 1.0, 4.0, 8.0, 6.0]
-pt_class_weights:  [1.0, 1.0, 8.0, 10.0, 10.0]
+pt_class_weights:  [1.0, 1.0, 3.0, 4.0, 4.0]
 
 # runtime --------------------------------------------------------------------
 device: cuda

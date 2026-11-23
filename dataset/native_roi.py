@@ -17,6 +17,33 @@ from collections import deque
 import numpy as np
 
 
+def fit_base_plane(
+    points: np.ndarray, iters: int = 100, thresh: float = 0.5, seed: int = 0
+):
+    """Robust plate-plane fit.  Returns ``(unit_normal, d)`` or ``None``."""
+    n_pts = points.shape[0]
+    if n_pts < 3:
+        return None
+    rng = np.random.default_rng(seed)
+    best_inliers = -1
+    best = None
+    for _ in range(iters):
+        idx = rng.choice(n_pts, 3, replace=False)
+        p0, p1, p2 = points[idx]
+        normal = np.cross(p1 - p0, p2 - p0)
+        norm = np.linalg.norm(normal)
+        if norm < 1e-9:
+            continue
+        normal = normal / norm
+        d = -float(normal @ p0)
+        dist = np.abs(points @ normal + d)
+        inliers = int((dist < thresh).sum())
+        if inliers > best_inliers:
+            best_inliers = inliers
+            best = (normal, d)
+    return best
+
+
 def patch_grid_shape(height: int, width: int, patch_size: int = 8) -> tuple[int, int]:
     if height % patch_size or width % patch_size:
         raise ValueError(

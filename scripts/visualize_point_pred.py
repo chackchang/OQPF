@@ -30,7 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from dataset.classes import DEFAULT_PATH as CLASSES_PATH, load_classes
-from dataset.segmentation import NativePatchDataset, collate_native
+from dataset.native_dataset import NativePatchDataset, collate_native
 import infer as infer_mod
 import train as train_mod
 
@@ -81,8 +81,6 @@ def main() -> None:
     model_args = infer_mod._fill_missing_args(
         argparse.Namespace(**ckpt.get("args", {})), cfg.num_classes
     )
-    if not getattr(model_args, "native", False):
-        raise ValueError("this tool requires a native checkpoint")
     model_args.device = str(device)
     extractor, adapter, fusion, _ = train_mod.build_components_native(
         model_args, device, meta

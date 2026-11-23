@@ -1,1 +1,1 @@
-"""Dataset, preprocessing, and MVTec-3D/Eyecandies helpers."""
+"""Native-resolution WAAM dataset and class configuration."""

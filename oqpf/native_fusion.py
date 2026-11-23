@@ -1,9 +1,9 @@
 """Token-level OQ-PF fusion for native 8x8 patches.
 
-The shared/private VAE, gPoE and reparameterized sampling are unchanged and
-operate on the last dimension, so they work per token without modification.
-Only the image decoder changes: instead of upsampling a 28x28 map to 224, the
-image head predicts the 64 pixels inside every valid 8x8 token directly.
+The shared/private VAE, gPoE and reparameterized sampling operate on the last
+dimension, so they work per token without modification.  The image head
+predicts the 64 pixels inside every valid 8x8 token directly; the point head
+predicts one class per projected 3D point.
 """
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from oqpf.fusion import PointFeaturePropagation, mlp
+from oqpf.point_ops import PointFeaturePropagation, _knn_indices, mlp
 from oqpf.local_mix import SparseLocalMix
 from oqpf.vae import SharedPrivateVAE
 
@@ -98,10 +98,18 @@ class TokenOQPFFusionBlock(nn.Module):
         self.pixel_shuffle = nn.PixelShuffle(self.patch_size)
         # Point head: per-point PFA feature + point-private feature dominate;
         # the gPoE fused token feature is a small learnable residual.
-        self.gamma_pt = nn.Parameter(torch.tensor(0.1))
+        self.gamma_pt = nn.Parameter(torch.tensor(0.5))
         self.pt_use_fused = bool(pt_use_fused)
         self.pt_point_norm = nn.LayerNorm(d)
         self.pt_fused_norm = nn.LayerNorm(d)
+        # Local geometry: [xyz, xyz - mean(k-NN xyz)] gives the point head
+        # direct access to local height/concavity instead of forcing it to
+        # recover those from the 1152-d PFA embedding.
+        self.pt_geom_proj = nn.Sequential(
+            nn.Linear(6, d),
+            nn.LayerNorm(d),
+            nn.GELU(),
+        )
         self.pt_fp = PointFeaturePropagation(d, k=pt_knn, hidden=d)
         self.pt_head = nn.Sequential(
             nn.Linear(d, d),
@@ -112,6 +120,35 @@ class TokenOQPFFusionBlock(nn.Module):
             nn.GELU(),
             nn.Linear(d, num_classes),
         )
+
+    @torch.no_grad()
+    def _local_geometry(
+        self, xyz: torch.Tensor, k: int = 16, chunk: int = 2048
+    ) -> torch.Tensor:
+        """Return ``[xyz, xyz - local_mean_xyz]`` for every point.
+
+        The k-NN query set is chunked so a 32k-point ROI never materialises an
+        ``[N, N]`` distance matrix.  Coordinates are already normalised by the
+        adapter, so the delta is a local shape descriptor rather than an
+        absolute world-space offset.
+        """
+        b, n, _ = xyz.shape
+        k = min(k, n)
+        if k <= 0:
+            return xyz
+        deltas = []
+        for start in range(0, n, chunk):
+            stop = min(start + chunk, n)
+            q = xyz[:, start:stop]
+            m = q.shape[1]
+            idx = _knn_indices(xyz, q, k)                  # [B,m,k]
+            idx_xyz = idx.unsqueeze(-1).expand(-1, -1, -1, 3)
+            neigh = xyz.gather(
+                1, idx_xyz.reshape(b, m * k, 3)
+            ).reshape(b, m, k, 3)
+            deltas.append(q - neigh.mean(dim=2))
+        delta = torch.cat(deltas, dim=1)
+        return torch.cat([xyz, delta], dim=-1)
 
     def forward(
         self,
@@ -241,6 +278,9 @@ class TokenOQPFFusionBlock(nn.Module):
                 x_point = self.pt_point_norm(
                     self.pt_proj(pf.transpose(1, 2))
                 )                                              # [1,N,d]
+                if point_xyz is not None:
+                    geom = self._local_geometry(point_xyz[i])  # [1,N,6]
+                    x_point = x_point + self.pt_geom_proj(geom)
                 tok = point_token[i].to(torch.long)
                 F_P_point = F_P[i].index_select(0, tok).unsqueeze(0)
                 P_P_point = P_P[i].index_select(0, tok).unsqueeze(0)

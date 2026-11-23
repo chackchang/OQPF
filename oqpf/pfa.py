@@ -8,7 +8,7 @@ The M3DM dual backbone produces
 
 PFA interpolates the group features back to every point and lets the caller
 project them onto the image plane, giving per-pixel point features aligned with
-the RGB grid (see `oqpf.adapter.M3DMAdapter`).
+the RGB grid (see `oqpf.native_adapter.NativeAdapter`).
 
 This is the only feature extractor in the repository; M3DM's memory-bank
 bookkeeping (coreset, anomaly score maps, DLF hooks) is not included.
@@ -41,7 +41,7 @@ class PatchFeatureExtractor(torch.nn.Module):
 
     Returns a dict rather than the positional tuple of the original
     `Features.__call__`; the keys match the views consumed by
-    `oqpf.adapter.M3DMAdapter`.
+    `oqpf.native_adapter.NativeAdapter`.
     """
 
     def __init__(
