@@ -83,8 +83,10 @@ class TokenOQPFFusionBlock(nn.Module):
         )
 
         out_pixels = self.patch_size * self.patch_size
+        self.c_hr = 32
         # 2D ROI decoder: scatter valid tokens back to the patch grid, crop the
-        # ROI bbox, mix neighbouring patches, then PixelShuffle x8.
+        # ROI bbox, mix neighbouring patches, then PixelShuffle x8.  The
+        # pre-classification high-resolution map is also used by the point head.
         groups = 8 if d % 8 == 0 else 1
         self.img_decoder = nn.Sequential(
             nn.Conv2d(d, d, 3, padding=1),
@@ -93,9 +95,21 @@ class TokenOQPFFusionBlock(nn.Module):
             nn.Conv2d(d, d, 3, padding=1),
             nn.GroupNorm(groups, d),
             nn.GELU(),
-            nn.Conv2d(d, num_classes * out_pixels, 3, padding=1),
+            nn.Conv2d(d, self.c_hr * out_pixels, 3, padding=1),
         )
         self.pixel_shuffle = nn.PixelShuffle(self.patch_size)
+        self.img_head = nn.Conv2d(self.c_hr, num_classes, 3, padding=1)
+        # 2D high-resolution feature -> per-point feature, zero-initialized so
+        # the original v8 point head starts unchanged.
+        self.img_to_pt = nn.Sequential(
+            nn.Linear(self.c_hr, d),
+            nn.LayerNorm(d),
+            nn.GELU(),
+            nn.Linear(d, d),
+        )
+        with torch.no_grad():
+            self.img_to_pt[-1].weight.zero_()
+            self.img_to_pt[-1].bias.zero_()
         # Point head: per-point PFA feature + point-private feature dominate;
         # the gPoE fused token feature is a small learnable residual.
         self.gamma_pt = nn.Parameter(torch.tensor(0.5))
@@ -161,6 +175,7 @@ class TokenOQPFFusionBlock(nn.Module):
         quality: torch.Tensor | None = None,  # [B,N,1]
         point_feat: list | None = None,
         point_xyz: list | None = None,
+        point_uv: list | None = None,
         point_token: list | None = None,
         point_valid: list | None = None,
         sample: bool = True,
@@ -232,6 +247,7 @@ class TokenOQPFFusionBlock(nn.Module):
         gy, gx = int(grid_size[0]), int(grid_size[1])
         boxes = []
         logits_list = []
+        hr_feats = []
         for i in range(b):
             valid = token_mask[i].bool()
             if not bool(valid.any()):
@@ -241,6 +257,7 @@ class TokenOQPFFusionBlock(nn.Module):
                         (self.num_classes, self.patch_size, self.patch_size)
                     )
                 )
+                hr_feats.append(None)
                 continue
             coords = patch_coords[i][valid].to(torch.long)
             y0, x0 = coords[:, 0].min().item(), coords[:, 1].min().item()
@@ -251,10 +268,10 @@ class TokenOQPFFusionBlock(nn.Module):
                 F_I[i][valid].transpose(0, 1)
             )
             crop = feat_grid[:, y0:y1, x0:x1].unsqueeze(0)
-            logits = self.img_decoder(crop)
-            logits = self.pixel_shuffle(logits)[0]
+            hr_feat = self.pixel_shuffle(self.img_decoder(crop))
+            logits_list.append(self.img_head(hr_feat)[0])
             boxes.append([y0, x0, y1 - y0, x1 - x0])
-            logits_list.append(logits)
+            hr_feats.append(hr_feat)
 
         out_h = max(x.shape[-2] for x in logits_list)
         out_w = max(x.shape[-1] for x in logits_list)
@@ -290,6 +307,27 @@ class TokenOQPFFusionBlock(nn.Module):
                 feat = x_point + P_P_point
                 if self.pt_use_fused:
                     feat = feat + self.gamma_pt * self.pt_fused_norm(F_P_point)
+                hr_feat = hr_feats[i] if i < len(hr_feats) else None
+                if hr_feat is not None and point_uv is not None:
+                    uv = point_uv[i].to(
+                        device=rgb_tokens.device, dtype=torch.float32
+                    ).reshape(-1, 2)
+                    box = boxes[i]
+                    off_x = box[1] * self.patch_size
+                    off_y = box[0] * self.patch_size
+                    h_roi = hr_feat.shape[-2]
+                    w_roi = hr_feat.shape[-1]
+                    norm_x = 2.0 * (uv[:, 0] - off_x) / max(w_roi, 1) - 1.0
+                    norm_y = 2.0 * (uv[:, 1] - off_y) / max(h_roi, 1) - 1.0
+                    grid = torch.stack([norm_x, norm_y], dim=-1).view(
+                        1, -1, 1, 2
+                    )
+                    sampled = F.grid_sample(
+                        hr_feat, grid, mode="bilinear",
+                        padding_mode="border", align_corners=False,
+                    )
+                    sampled = sampled.squeeze(-1).transpose(1, 2)
+                    feat = feat + self.img_to_pt(sampled)
                 if point_xyz is not None:
                     feat = self.pt_fp(
                         point_xyz[i],

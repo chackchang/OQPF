@@ -210,9 +210,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return args
 
 
-def build_optimizer(extractor, fusion, args: argparse.Namespace):
+def build_optimizer(extractor, adapter, fusion, args: argparse.Namespace):
     fusion_params = [p for p in fusion.parameters() if p.requires_grad]
     groups = [{"params": fusion_params, "lr": args.lr}]
+
+    adapter_params = [
+        p for name, p in adapter.named_parameters()
+        if not name.startswith("features.") and p.requires_grad
+    ]
+    if adapter_params:
+        groups.append({"params": adapter_params, "lr": args.lr})
 
     point_params = [
         p for p in extractor.backbone.xyz_backbone.parameters() if p.requires_grad
@@ -263,7 +270,7 @@ def miou_f1(
 
 
 def save_checkpoint(
-    path: Path, extractor, fusion, optimizer, epoch, best_fg, args
+    path: Path, extractor, adapter, fusion, optimizer, epoch, best_fg, args
 ):
     ckpt = {
         "epoch": epoch,
@@ -274,11 +281,17 @@ def save_checkpoint(
     }
     if extractor.finetune_point_blocks > 0:
         ckpt["point_backbone"] = extractor.backbone.xyz_backbone.state_dict()
+    ckpt["adapter"] = {
+        k: v for k, v in adapter.state_dict().items()
+        if not k.startswith("features.")
+    }
     path.parent.mkdir(parents=True, exist_ok=True)
     torch.save(ckpt, str(path))
 
 
-def load_checkpoint(path: str, extractor, fusion, optimizer=None):
+def load_checkpoint(
+    path: str, extractor, fusion, adapter=None, optimizer=None
+):
     ckpt = torch.load(path, map_location="cpu")
     fusion.load_state_dict(ckpt["fusion"])
     if "point_backbone" in ckpt:
@@ -288,6 +301,8 @@ def load_checkpoint(path: str, extractor, fusion, optimizer=None):
         if missing or unexpected:
             print(f"[resume] point backbone: missing={len(missing)} "
                   f"unexpected={len(unexpected)}")
+    if adapter is not None and "adapter" in ckpt:
+        adapter.load_state_dict(ckpt["adapter"], strict=False)
     if optimizer is not None and "optimizer" in ckpt:
         optimizer.load_state_dict(ckpt["optimizer"])
     return ckpt
@@ -379,7 +394,7 @@ def build_components_native(args, device, meta):
         native_hw=native_hw,
         quality_radius=args.quality_radius,
         point_norm=args.point_norm,
-    )
+    ).to(device)
     fusion = TokenOQPFFusionBlock(
         num_classes=args.num_classes,
         d=args.d,
@@ -453,6 +468,7 @@ def run_forward_native(
         quality=patches["s_P"],
         point_feat=patches["point_feat"],
         point_xyz=patches["point_xyz"],
+        point_uv=patches["point_uv"],
         point_token=patches["point_token"],
         point_valid=patches["point_valid"],
         sample=sample,
@@ -672,12 +688,14 @@ def main_native(args) -> None:
     extractor, adapter, fusion, criterion = build_components_native(
         args, device, meta
     )
-    optimizer = build_optimizer(extractor, fusion, args)
+    optimizer = build_optimizer(extractor, adapter, fusion, args)
 
     start_epoch = 0
     best_fg = -1.0
     if args.resume:
-        ckpt = load_checkpoint(args.resume, extractor, fusion, optimizer)
+        ckpt = load_checkpoint(
+            args.resume, extractor, fusion, adapter, optimizer
+        )
         start_epoch = int(ckpt.get("epoch", -1)) + 1
         best_fg = float(ckpt.get("best_fg_miou", -1.0))
 
@@ -715,7 +733,7 @@ def main_native(args) -> None:
             if score > best_fg:
                 best_fg = score
                 save_checkpoint(
-                    out_dir / "best.pt", extractor, fusion, optimizer,
+                    out_dir / "best.pt", extractor, adapter, fusion, optimizer,
                     epoch, best_fg, args,
                 )
                 print(
@@ -723,7 +741,7 @@ def main_native(args) -> None:
                     f"(fg_miou={best_fg:.4f})"
                 )
         save_checkpoint(
-            out_dir / "last.pt", extractor, fusion, optimizer, epoch,
+            out_dir / "last.pt", extractor, adapter, fusion, optimizer, epoch,
             best_fg, args,
         )
 

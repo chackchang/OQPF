@@ -139,7 +139,7 @@ def _load_checkpoint(args, cfg, sample_dir: Path):
     extractor, adapter, fusion, _ = train_mod.build_components_native(
         model_args, device, meta
     )
-    train_mod.load_checkpoint(args.checkpoint, extractor, fusion)
+    train_mod.load_checkpoint(args.checkpoint, extractor, fusion, adapter)
     extractor.eval()
     fusion.eval()
     return device, model_args, extractor, adapter, fusion, meta

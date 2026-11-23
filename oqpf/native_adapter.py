@@ -45,6 +45,13 @@ class NativeAdapter(nn.Module):
         self.group_size = int(
             getattr(features.backbone.xyz_backbone, "group_size", 128)
         )
+        # Mean + max pooling of per-point features, projected back to 1152-d.
+        self.pt_pool_proj = nn.Sequential(
+            nn.Linear(1152 * 2, 1152),
+            nn.LayerNorm(1152),
+            nn.GELU(),
+            nn.Linear(1152, 1152),
+        )
 
     def _normalize_points(self, xyz: torch.Tensor) -> torch.Tensor:
         """Normalize the RoI cloud before Point-MAE.
@@ -141,13 +148,25 @@ class NativeAdapter(nn.Module):
             point_token_list.append(tok)
 
             counts = torch.bincount(tok, minlength=n).to(pt_tokens.dtype)
-            token_has_point[i] = counts > 0
-            agg = rgb_tokens.new_zeros((1, n, 1152))
-            agg.index_add_(
-                1, tok, per_point.transpose(1, 2)
+            has_pt = counts > 0
+            token_has_point[i] = has_pt
+            src = per_point.transpose(1, 2)               # [1,P,1152]
+            agg_mean = rgb_tokens.new_zeros((1, n, 1152))
+            agg_mean.index_add_(1, tok, src)
+            agg_mean = agg_mean / counts.clamp_min(1.0).view(1, n, 1)
+
+            agg_max = rgb_tokens.new_zeros((1, n, 1152))
+            if npts:
+                index = tok.view(1, -1, 1).expand(1, -1, 1152)
+                agg_max.scatter_reduce_(
+                    1, index, src, reduce="amax", include_self=False
+                )
+            has_pt_f = has_pt.view(1, n, 1).to(agg_max.dtype)
+            agg_max = agg_max * has_pt_f
+            pooled = self.pt_pool_proj(
+                torch.cat([agg_mean, agg_max], dim=-1)
             )
-            agg = agg / counts.clamp_min(1.0).view(1, n, 1)
-            pt_tokens[i] = agg[0]
+            pt_tokens[i] = pooled[0] * has_pt_f[0]
 
             u = uv[:, 0].floor().to(torch.long)
             v = uv[:, 1].floor().to(torch.long)
@@ -235,6 +254,7 @@ class NativeAdapter(nn.Module):
             "s_P": s_p,
             "point_feat": point_feat_list,
             "point_xyz": point_xyz_list,
+            "point_uv": point_uv,
             "point_token": point_token_list,
             "point_labels": point_labels,
             "point_valid": point_valid,

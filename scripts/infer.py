@@ -257,6 +257,7 @@ def _run_native_roi(
         quality=patches_out["s_P"],
         point_feat=patches_out["point_feat"],
         point_xyz=patches_out["point_xyz"],
+        point_uv=patches_out["point_uv"],
         point_token=patches_out["point_token"],
         point_valid=patches_out["point_valid"],
         sample=False,
@@ -396,7 +397,7 @@ def main() -> None:
     extractor, adapter, fusion, _ = train_mod.build_components_native(
         model_args, device, meta
     )
-    train_mod.load_checkpoint(cli.checkpoint, extractor, fusion)
+    train_mod.load_checkpoint(cli.checkpoint, extractor, fusion, adapter)
     _native_infer(
         cli, model_args, device, cfg, extractor, adapter, fusion,
         sample_dir,
