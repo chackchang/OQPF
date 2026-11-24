@@ -110,6 +110,17 @@ class TokenOQPFFusionBlock(nn.Module):
         with torch.no_grad():
             self.img_to_pt[-1].weight.zero_()
             self.img_to_pt[-1].bias.zero_()
+        # Channel-wise learnable blend between the image-gradient path and its
+        # detached copy.  sigmoid(bias=-1.386) starts at 0.2 attached / 0.8
+        # detached, so the point head initially borrows mostly frozen v8 edges.
+        self.hr_pt_gate = nn.Sequential(
+            nn.Linear(self.c_hr, self.c_hr // 2),
+            nn.GELU(),
+            nn.Linear(self.c_hr // 2, self.c_hr),
+        )
+        with torch.no_grad():
+            self.hr_pt_gate[-1].weight.zero_()
+            self.hr_pt_gate[-1].bias.fill_(-1.3862943611)
         # Point head: per-point PFA feature + point-private feature dominate;
         # the gPoE fused token feature is a small learnable residual.
         self.gamma_pt = nn.Parameter(torch.tensor(0.5))
@@ -322,8 +333,14 @@ class TokenOQPFFusionBlock(nn.Module):
                     grid = torch.stack([norm_x, norm_y], dim=-1).view(
                         1, -1, 1, 2
                     )
+                    gate = torch.sigmoid(
+                        self.hr_pt_gate(hr_feat.mean(dim=(2, 3)))
+                    ).view(1, self.c_hr, 1, 1)
+                    hr_for_pt = (
+                        gate * hr_feat + (1.0 - gate) * hr_feat.detach()
+                    )
                     sampled = F.grid_sample(
-                        hr_feat, grid, mode="bilinear",
+                        hr_for_pt, grid, mode="bilinear",
                         padding_mode="border", align_corners=False,
                     )
                     sampled = sampled.squeeze(-1).transpose(1, 2)
