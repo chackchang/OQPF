@@ -9,7 +9,7 @@ mean ± std for:
 
 Example::
 
-    python scripts/paper_stats.py \
+    python utils/paper_stats.py \
         --root checkpoints/oqpf_v8_nopointpriv_archive \
         --out checkpoints/oqpf_v8_paper_summary/b_main.json
 """
@@ -28,6 +28,7 @@ import torch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(ROOT / "scripts"))
 
 import train as T
 import contribution_analysis as CA

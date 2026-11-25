@@ -1,5 +1,5 @@
 # 1. 在线跑测试
-python scripts/point_rgb_transpose.py --test \
+python utils/point_rgb_transpose.py --test \
   --sdk-dir "oqpf/VZ_SDK/Release" \
   --pcd "...remaining.txt" \
   --image "...SaveImage.png" \

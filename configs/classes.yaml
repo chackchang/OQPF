@@ -2,8 +2,8 @@
 #
 # Used by:
 #   scripts/build_aligned_sample.py
-#   scripts/point_rgb_transpose.py
-#   scripts/visualize_label.py
+#   utils/point_rgb_transpose.py
+#   utils/visualize_label.py
 #   scripts/make_debug_sample.py
 #   scripts/train.py (num_classes)
 #   scripts/infer.py (class names in the output)

@@ -35,8 +35,9 @@ included.
   two terms are computed and logged separately (`cal_img`, `cal_pt`).
   `L_quality` is the only term that uses the observed `s_P`.
 
-`data/` and `scripts/` hold the data pipeline and entry points; they contain no
-method logic.
+`data/` holds raw captures; `scripts/` holds the entry points
+(`train.py`, `infer.py`, `build_aligned_sample.py`); `utils/` holds analysis,
+ablation and visualisation helpers. They contain no method logic.
 
 ## Data flow
 

@@ -2,7 +2,7 @@
 
 Example (training frames)::
 
-    python scripts/split_vis_summary.py \
+    python utils/split_vis_summary.py \
         --checkpoint checkpoints/oqpf_v8_nopointpriv_seed2026/best.pt \
         --split train \
         --out checkpoints/oqpf_v8_nopointpriv_archive/vis_val/vis_train_contact_sheet.png
@@ -23,6 +23,7 @@ from torch.utils.data import DataLoader
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(ROOT / "scripts"))
 
 import train as T
 import contribution_analysis as CA

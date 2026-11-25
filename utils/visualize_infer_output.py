@@ -11,7 +11,7 @@ The inference script writes one label PNG per frame.  This tool adds:
 
 Example::
 
-    python scripts/visualize_infer_output.py \
+    python utils/visualize_infer_output.py \
         --sample-dir datasets/waam_official/train/frame_0001 \
         --pred checkpoints/oqpf_v8/vis_frame_0001/pred_v8_raw.png \
         --out-dir checkpoints/oqpf_v8/vis_frame_0001

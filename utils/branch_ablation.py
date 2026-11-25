@@ -12,7 +12,7 @@ split, saving everything as JSON.
 
 Example::
 
-    python scripts/branch_ablation.py \
+    python utils/branch_ablation.py \
         --checkpoint checkpoints/oqpf_v8_nopointpriv_archive/seed0/best.pt \
         --out /root/branch_ablation/seed0.json
 """
@@ -31,6 +31,7 @@ import torch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(ROOT / "scripts"))
 
 import train as T
 import contribution_analysis as CA

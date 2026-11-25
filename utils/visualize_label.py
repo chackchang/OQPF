@@ -12,7 +12,7 @@ previewed automatically.
 
 Example::
 
-    python scripts/visualize_label.py \
+    python utils/visualize_label.py \
         --sample-dir datasets/waam_official/train/frame_0001 \
         --labels label.png img_label.png pt_label.png
 """

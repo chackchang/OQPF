@@ -948,10 +948,10 @@ def _main() -> None:
         "  save_calib('calib.npz', K, M); np.save('calib_map.npy', map_data)\n"
         "  sdk.close()\n\n"
         "Online test:\n"
-        "  python scripts/point_rgb_transpose.py --test --sdk-dir ... "
+        "  python utils/point_rgb_transpose.py --test --sdk-dir ... "
         "--pcd ... --image ...\n\n"
         "Offline:\n"
-        "  python scripts/point_rgb_transpose.py --pcd ... --image ... "
+        "  python utils/point_rgb_transpose.py --pcd ... --image ... "
         "--calib calib.npz --calib-map calib_map.npy --out-xyz xyz.npy"
     )
 

@@ -1,12 +1,12 @@
 """Aggregate per-frame image/point metrics into a final scorecard.
 
-Image JSON files come from ``scripts/visualize_infer_output.py`` (the ``raw``
+Image JSON files come from ``utils/visualize_infer_output.py`` (the ``raw``
 block is the argmax prediction).  Point JSON files come from
-``scripts/eval_point_detail.py``.
+``utils/eval_point_detail.py``.
 
 Example::
 
-    python scripts/aggregate_val_scorecard.py \
+    python utils/aggregate_val_scorecard.py \
         --image-json checkpoints/oqpf_v8_final/vis_frame_0006/metrics.json \
                      checkpoints/oqpf_v8_final/vis_frame_0007/metrics.json \
                      checkpoints/oqpf_v8_final/vis_frame_0019/metrics.json \

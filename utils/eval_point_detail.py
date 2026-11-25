@@ -7,7 +7,7 @@ Reports, over all valid points:
 
 Example::
 
-    venv\\Scripts\\python.exe scripts/eval_point_detail.py \
+    venv\\Scripts\\python.exe utils/eval_point_detail.py \
         --checkpoint checkpoints/oqpf_v7/best.pt \
         --split val --frame frame_0019 \
         --out-json checkpoints/oqpf_v7/point_frame_0019.json
@@ -25,6 +25,7 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 from dataset.classes import DEFAULT_PATH as CLASSES_PATH, load_classes
 from dataset.native_dataset import NativePatchDataset, collate_native

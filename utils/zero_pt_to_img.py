@@ -5,7 +5,7 @@ point map zeroed, and reports overall and per-class IoU.
 
 Example::
 
-    python scripts/zero_pt_to_img.py \
+    python utils/zero_pt_to_img.py \
         --checkpoint checkpoints/oqpf_v8_e2_pt2img_seed0/best.pt \
         --out /root/e2_runs/zero_pt_to_img_seed0.json
 """
@@ -23,6 +23,7 @@ import torch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(ROOT / "scripts"))
 
 import contribution_analysis as CA
 import branch_ablation as BA

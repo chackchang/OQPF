@@ -9,7 +9,7 @@ Outputs (high-resolution PNG + sampled parameters):
 
 Example::
 
-    python scripts/visualize_distribution.py \
+    python utils/visualize_distribution.py \
         --checkpoint checkpoints/oqpf_100/best.pt \
         --sample-dir datasets/waam_official/val/frame_0003 \
         --out-dir datasets/waam_official/val/frame_0003/analysis
@@ -29,6 +29,7 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 import matplotlib
 

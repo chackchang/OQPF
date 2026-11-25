@@ -28,12 +28,14 @@ repository; OQ-PF replaces them with a single probabilistic patch-fusion block.
 │   ├── native_dataset.py  # RGB patches + sparse points + per-bead ROIs
 │   ├── native_roi.py      # 8x8 grid, ROI instances, point-token mapping
 │   └── labelme.py         # labelme JSON -> label map
-├── scripts/               # entry points
+├── scripts/               # entry points (train / infer / dataset build)
 │   ├── build_aligned_sample.py
-│   ├── point_rgb_transpose.py
 │   ├── train.py           # native training / evaluation
-│   ├── infer.py           # native per-ROI inference
-│   ├── eval_point_detail.py
+│   └── infer.py           # native per-ROI inference
+├── utils/                 # analysis, ablation and visualisation helpers
+│   ├── paper_stats.py / badcase_report.py
+│   ├── branch_ablation.py / modality_ablation.py
+│   ├── contribution_analysis.py / zero_pt_to_img.py
 │   └── visualize_*.py
 ├── tests/cpu_shims/       # CPU stand-ins for pointnet2_ops / knn_cuda
 ├── configs/

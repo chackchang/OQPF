@@ -14,7 +14,7 @@ Also reports the gPoE image/point precision share w_I / w_P on valid tokens
 
 Example::
 
-    python scripts/modality_ablation.py \
+    python utils/modality_ablation.py \
         --checkpoint checkpoints/oqpf_v8_nopointpriv_archive/seed0/best.pt \
         --out /root/modality_ablation/seed0.json
 """
@@ -33,6 +33,7 @@ import torch.nn as nn
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(ROOT / "scripts"))
 
 import train as T
 import contribution_analysis as CA

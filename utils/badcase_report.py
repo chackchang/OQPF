@@ -6,7 +6,7 @@ Pred side-by-side PNGs (plus a contact sheet) for visual error inspection.
 
 Example::
 
-    python scripts/badcase_report.py \
+    python utils/badcase_report.py \
         --checkpoint checkpoints/oqpf_v8_sharedaux_archive/seed1024/best.pt \
         --out-dir checkpoints/oqpf_v8_sharedaux_archive/vis_val
 """
@@ -26,6 +26,7 @@ from PIL import Image, ImageDraw, ImageFont
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(ROOT / "scripts"))
 
 import train as T
 import contribution_analysis as CA

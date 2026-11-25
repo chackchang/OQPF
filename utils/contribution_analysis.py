@@ -14,7 +14,7 @@ Two groups of experiments (no training of the backbone):
 
 Example::
 
-    python scripts/contribution_analysis.py \
+    python utils/contribution_analysis.py \
         --checkpoint checkpoints/oqpf_v8_maxpool_gate_privreg/best.pt \
         --out runs/contrib_seed0.json
 """
@@ -35,6 +35,7 @@ import torch.nn.functional as F
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(ROOT / "scripts"))
 
 import train as T
 from dataset.classes import DEFAULT_PATH as CLASSES_PATH, load_classes

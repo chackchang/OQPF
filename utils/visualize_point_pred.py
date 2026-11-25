@@ -10,7 +10,7 @@ The point head outputs one class per 3D point.  This script writes:
 
 Example::
 
-    venv\\Scripts\\python.exe scripts/visualize_point_pred.py \
+    venv\\Scripts\\python.exe utils/visualize_point_pred.py \
         --checkpoint checkpoints/oqpf_v6/best.pt \
         --sample-dir datasets/waam_official/test/test2
 """
@@ -28,6 +28,7 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 from dataset.classes import DEFAULT_PATH as CLASSES_PATH, load_classes
 from dataset.native_dataset import NativePatchDataset, collate_native
