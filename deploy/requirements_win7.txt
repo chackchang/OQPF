@@ -1,0 +1,33 @@
+# OQ-PF deploy runtime — Windows 7 SP1 x64 / Python 3.8.10 (last Win7 build)
+#
+# Install PyTorch first, then the remaining packages.
+#
+# CPU build:
+#   py -3.8 -m pip install torch==1.13.1+cpu torchvision==0.14.1+cpu ^
+#       -f https://download.pytorch.org/whl/cpu ^
+#       -i https://pypi.tuna.tsinghua.edu.cn/simple
+#
+# CUDA 11.6 build:
+#   py -3.8 -m pip install torch==1.13.1+cu116 torchvision==0.14.1+cu116 ^
+#       --index-url https://download.pytorch.org/whl/cu116
+#
+# Then:
+#   py -3.8 -m pip install -r requirements_win7.txt ^
+#       -i https://pypi.tuna.tsinghua.edu.cn/simple
+#
+# Note: timm 0.9.16 is compatible with torch 1.13; timm 0.6.13 also works
+# if an older transform API is preferred.
+torch==1.13.1
+torchvision==0.14.1
+timm==0.9.16
+onnxruntime==1.14.1
+opencv-python==4.7.0.72
+pillow==9.5.0
+pyyaml==6.0.1
+numpy==1.24.4
+scipy==1.10.1
+safetensors==0.4.5
+flask==2.3.3
+waitress==2.1.2
+requests==2.31.0
+pyinstaller==5.13.2
