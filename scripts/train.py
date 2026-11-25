@@ -148,13 +148,20 @@ def build_parser() -> argparse.ArgumentParser:
                    help="neighbours for the point kNN feature aggregation")
     p.add_argument("--use-gate", action="store_true",
                    help="enable the learned gPoE gate (paper ablation; default off)")
-    p.add_argument("--point-private", default=False,
-                   action=argparse.BooleanOptionalAction,
-                   help="keep the point-private stream (off by default: the "
-                        "locked experiment-B architecture)")
-    p.add_argument("--pt-to-img", default=False,
-                   action=argparse.BooleanOptionalAction,
+    # Explicit --x/--no-x pairs keep Python 3.8 compatibility (argparse's
+    # BooleanOptionalAction only exists from Python 3.9).
+    p.add_argument("--point-private", dest="point_private",
+                   action="store_true", default=False,
+                   help="keep the point-private stream")
+    p.add_argument("--no-point-private", dest="point_private",
+                   action="store_false",
+                   help="prune the point-private stream (locked model B)")
+    p.add_argument("--pt-to-img", dest="pt_to_img",
+                   action="store_true", default=False,
                    help="3D point -> high-res image feedback (experiment E2)")
+    p.add_argument("--no-pt-to-img", dest="pt_to_img",
+                   action="store_false",
+                   help="disable the 3D -> 2D feedback")
     # optimisation
     p.add_argument("--epochs", default=100, type=int)
     p.add_argument("--lr", default=1e-3, type=float)

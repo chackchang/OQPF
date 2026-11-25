@@ -3,8 +3,21 @@ import torch.nn as nn
 import torch.nn.functional as F
 import timm
 from timm.models.layers import DropPath, trunc_normal_
-from pointnet2_ops import pointnet2_utils
-from knn_cuda import KNN
+
+# Optional compiled CUDA extensions.  On Windows 7 / portable builds they are
+# usually absent, so both fall back to pure-PyTorch implementations below.
+try:  # pragma: no cover - depends on the deployment environment
+    from pointnet2_ops import pointnet2_utils as _PN2_CUDA
+except ImportError:  # pragma: no cover
+    _PN2_CUDA = None
+
+try:  # pragma: no cover
+    from knn_cuda import KNN
+except ImportError:  # pragma: no cover
+    KNN = None
+
+from oqpf.pointnet2_utils import farthest_point_sample, index_points
+from oqpf.point_ops import _knn_indices
 
 
 def _layer_scale(block, name: str):
@@ -281,8 +294,15 @@ def fps(data, number):
         data B N 3
         number int
     '''
-    fps_idx = pointnet2_utils.furthest_point_sample(data, number)
-    fps_data = pointnet2_utils.gather_operation(data.transpose(1, 2).contiguous(), fps_idx).transpose(1, 2).contiguous()
+    if _PN2_CUDA is not None:
+        fps_idx = _PN2_CUDA.furthest_point_sample(data, number)
+        fps_data = _PN2_CUDA.gather_operation(
+            data.transpose(1, 2).contiguous(), fps_idx
+        ).transpose(1, 2).contiguous()
+    else:
+        # Pure-PyTorch fallback for portable builds without pointnet2_ops.
+        fps_idx = farthest_point_sample(data, number)
+        fps_data = index_points(data, fps_idx)
     return fps_data, fps_idx
 
 class Group(nn.Module):
@@ -290,7 +310,12 @@ class Group(nn.Module):
         super().__init__()
         self.num_group = num_group
         self.group_size = group_size
-        self.knn = KNN(k=self.group_size, transpose_mode=True)
+        # knn_cuda is optional; the pure-PyTorch chunked cdist path is used
+        # when the compiled extension is unavailable.
+        self.knn = (
+            KNN(k=self.group_size, transpose_mode=True)
+            if KNN is not None else None
+        )
 
     def forward(self, xyz):
         '''
@@ -311,8 +336,11 @@ class Group(nn.Module):
         number = min(self.num_group, num_points)
         # fps the centers out
         center, center_idx = fps(xyz.contiguous(), number)  # B G 3
-        # knn to get the neighborhood
-        _, idx = self.knn(xyz, center)  # B G M
+        # kNN to get the neighbourhood (CUDA kernel when available).
+        if self.knn is not None:
+            _, idx = self.knn(xyz, center)  # B G M
+        else:
+            idx = _knn_indices(xyz, center, self.group_size)
         assert idx.size(1) == number
         assert idx.size(2) == self.group_size
         ori_idx = idx
@@ -320,7 +348,7 @@ class Group(nn.Module):
         idx = idx + idx_base
         idx = idx.view(-1)
         neighborhood = xyz.reshape(batch_size * num_points, -1)[idx, :]
-        neighborhood = neighborhood.reshape(batch_size, self.num_group, self.group_size, 3).contiguous()
+        neighborhood = neighborhood.reshape(batch_size, number, self.group_size, 3).contiguous()
         # normalize
         neighborhood = neighborhood - center.unsqueeze(2)
         return neighborhood, center, ori_idx, center_idx

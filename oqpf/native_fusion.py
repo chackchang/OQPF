@@ -323,7 +323,9 @@ class TokenOQPFFusionBlock(nn.Module):
         Lambda = (alpha_I * T_I + alpha_P_eff * T_P_eff).clamp_min(1e-8)
         mu = (alpha_I * T_I * mu_I + alpha_P_eff * T_P_eff * mu_P) / Lambda
         Sigma = 1.0 / Lambda
-        if sample:
+        # Inference never samples: eval() forces the deterministic mean even
+        # if a caller forgets to pass sample=False.
+        if sample and self.training:
             h = mu + Sigma.sqrt() * torch.randn_like(Sigma)
         else:
             h = mu
@@ -336,17 +338,23 @@ class TokenOQPFFusionBlock(nn.Module):
         else:
             g_P = torch.zeros_like(P_P)
 
-        # Private-branch diagnostics: gate activation and feature magnitude.
-        if bool(token_mask.any()):
-            g_I_mean = g_I[token_mask].mean().detach()
-            P_I_norm = P_I[token_mask].norm(dim=-1).mean().detach()
+        # Private-branch diagnostics are training-only; inference skips them.
+        if self.training:
+            if bool(token_mask.any()):
+                g_I_mean = g_I[token_mask].mean().detach()
+                P_I_norm = P_I[token_mask].norm(dim=-1).mean().detach()
+            else:
+                g_I_mean = g_I.new_zeros(())
+                P_I_norm = P_I.new_zeros(())
+            if bool(has_point_ctx.any()):
+                g_P_mean = g_P[has_point_ctx].mean().detach()
+                P_P_norm = P_P[has_point_ctx].norm(dim=-1).mean().detach()
+            else:
+                g_P_mean = g_P.new_zeros(())
+                P_P_norm = P_P.new_zeros(())
         else:
             g_I_mean = g_I.new_zeros(())
             P_I_norm = P_I.new_zeros(())
-        if bool(has_point_ctx.any()):
-            g_P_mean = g_P[has_point_ctx].mean().detach()
-            P_P_norm = P_P[has_point_ctx].norm(dim=-1).mean().detach()
-        else:
             g_P_mean = g_P.new_zeros(())
             P_P_norm = P_P.new_zeros(())
 

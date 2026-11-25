@@ -131,7 +131,11 @@ def _load_checkpoint(args, cfg, sample_dir: Path):
     if device.type == "cuda" and not torch.cuda.is_available():
         print("[warn] CUDA unavailable; using CPU")
         device = torch.device("cpu")
-    ckpt = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
+    try:  # torch >= 2.0
+        ckpt = torch.load(args.checkpoint, map_location="cpu",
+                          weights_only=False)
+    except TypeError:  # torch 1.13 (no weights_only argument)
+        ckpt = torch.load(args.checkpoint, map_location="cpu")
     model_args = infer_mod._fill_missing_args(
         argparse.Namespace(**ckpt.get("args", {})), cfg.num_classes
     )

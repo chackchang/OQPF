@@ -79,7 +79,11 @@ class PointProbe(nn.Module):
 
 
 def build_args(cli) -> argparse.Namespace:
-    ckpt = torch.load(cli.checkpoint, map_location="cpu", weights_only=False)
+    try:  # torch >= 2.0
+        ckpt = torch.load(cli.checkpoint, map_location="cpu",
+                          weights_only=False)
+    except TypeError:  # torch 1.13 (no weights_only argument)
+        ckpt = torch.load(cli.checkpoint, map_location="cpu")
     cfg = load_classes(cli.classes)
     args = T.parse_args(["--data-root", cli.data_root, "--classes", cli.classes])
     for key, value in ckpt.get("args", {}).items():

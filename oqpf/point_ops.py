@@ -38,9 +38,18 @@ def _knn_indices(
             _KNN_CACHE[k] = knn
         _, idx = knn(xyz.contiguous(), query.contiguous())
         return idx
-    # torch fallback; the caller chunks the query set.
-    dist = torch.cdist(query, xyz)
-    return dist.topk(k, dim=-1, largest=False).indices
+    # Pure-torch fallback, chunked over the query set so a dense [B,M,N]
+    # distance matrix never materialises for large clouds.
+    chunk = 512
+    if query.shape[1] <= chunk:
+        dist = torch.cdist(query, xyz)
+        return dist.topk(k, dim=-1, largest=False).indices
+    out = []
+    for start in range(0, query.shape[1], chunk):
+        stop = min(start + chunk, query.shape[1])
+        dist = torch.cdist(query[:, start:stop], xyz)
+        out.append(dist.topk(k, dim=-1, largest=False).indices)
+    return torch.cat(out, dim=1)
 
 
 class PointFeaturePropagation(nn.Module):
