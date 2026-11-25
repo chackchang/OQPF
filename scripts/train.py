@@ -148,6 +148,13 @@ def build_parser() -> argparse.ArgumentParser:
                    help="neighbours for the point kNN feature aggregation")
     p.add_argument("--use-gate", action="store_true",
                    help="enable the learned gPoE gate (paper ablation; default off)")
+    p.add_argument("--point-private", default=False,
+                   action=argparse.BooleanOptionalAction,
+                   help="keep the point-private stream (off by default: the "
+                        "locked experiment-B architecture)")
+    p.add_argument("--pt-to-img", default=False,
+                   action=argparse.BooleanOptionalAction,
+                   help="3D point -> high-res image feedback (experiment E2)")
     # optimisation
     p.add_argument("--epochs", default=100, type=int)
     p.add_argument("--lr", default=1e-3, type=float)
@@ -156,6 +163,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--grad-clip", default=1.0, type=float)
     # loss weights
     p.add_argument("--w-seg", default=1.0, type=float)
+    p.add_argument("--w-seg-shared", default=0.5, type=float,
+                   help="auxiliary seg loss on the shared decoder (train only)")
     p.add_argument("--w-cal", default=1.0, type=float,
                    help="weight of the shared-feature VAE reconstruction")
     p.add_argument("--w-kl", default=0.01, type=float)
@@ -166,6 +175,15 @@ def build_parser() -> argparse.ArgumentParser:
                    help="CE/Dice class weights for the image head")
     p.add_argument("--pt-class-weights", nargs="+", type=float, default=None,
                    help="CE/Dice class weights for the point head")
+    p.add_argument("--class-weights", nargs="+", type=float, default=None,
+                   help="per-class CE weights shared by both heads "
+                        "(overrides --img/--pt-class-weights)")
+    p.add_argument("--defect-weight", default=None, type=float,
+                   help="legacy scalar weight for defect ids >= 2")
+    p.add_argument("--dice-weight", default=1.0, type=float,
+                   help="image Dice multiplier inside L_seg")
+    p.add_argument("--pt-dice-weight", default=1.0, type=float,
+                   help="point Dice multiplier inside L_seg (C2-b)")
     # runtime
     p.add_argument("--device", default="cuda", type=str)
     p.add_argument("--seed", default=0, type=int)
@@ -411,9 +429,12 @@ def build_components_native(args, device, meta):
         local_apply_point=args.local_apply_point,
         local_scale_init=args.local_scale_init,
         pt_use_fused=args.pt_use_fused,
+        point_private=getattr(args, "point_private", True),
+        pt_to_img=getattr(args, "pt_to_img", False),
     ).to(device)
     criterion = TokenOQPFLoss(
         w_seg=args.w_seg,
+        w_seg_shared=getattr(args, "w_seg_shared", 0.0),
         w_cal=args.w_cal,
         w_kl=args.w_kl,
         w_quality=args.w_quality,
@@ -421,6 +442,10 @@ def build_components_native(args, device, meta):
         w_align=args.w_align,
         img_class_weights=args.img_class_weights,
         pt_class_weights=args.pt_class_weights,
+        class_weights=getattr(args, "class_weights", None),
+        defect_weight=getattr(args, "defect_weight", None),
+        dice_weight=getattr(args, "dice_weight", 1.0),
+        pt_dice_weight=getattr(args, "pt_dice_weight", 1.0),
         pt_balance_ratio=args.pt_balance_ratio,
         pt_rare_classes=args.pt_rare_classes,
     )
@@ -531,6 +556,9 @@ def train_native_epoch(
 
         for key, value in losses.items():
             running[key] += float(value.detach())
+        for key in ("priv_gate_I", "priv_gate_P",
+                    "priv_norm_I", "priv_norm_P"):
+            running[key] += float(out[key])
         steps += 1
         if args.log_every and step % args.log_every == 0:
             msg = " ".join(f"{k}={v / steps:.4f}" for k, v in running.items())
@@ -576,6 +604,9 @@ def evaluate_native(
         )
         for key, value in losses.items():
             running[key] += float(value.detach())
+        for key in ("priv_gate_I", "priv_gate_P",
+                    "priv_norm_I", "priv_norm_P"):
+            running[key] += float(out[key])
         steps += 1
 
         pred = out["img_logits"].argmax(1)            # [B,Hpix,Wpix]

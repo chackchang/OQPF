@@ -4,8 +4,7 @@ __pycache__/
 
 # datasets and raw captures (not code)
 datasets/
-data/第二块板*
-data/test/
+data/
 alignment_test/
 
 # local environments / vendor binaries / generated weights
@@ -19,3 +18,7 @@ checkpoints/
 save_checkpoints/
 pred_maps/
 results/
+
+# generated architecture figures (paper_image.py output)
+oqpf_arch_b.pdf
+oqpf_arch_b.png

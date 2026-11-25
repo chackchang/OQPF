@@ -101,18 +101,24 @@ class TokenOQPFLoss(nn.Module):
     def __init__(
         self,
         w_seg: float = 1.0,
+        w_seg_shared: float = 0.5,
         w_cal: float = 1.0,
-        w_kl: float = 0.01,
+        w_kl: float = 0.006,
         w_quality: float = 1.0,
-        w_priv: float = 1e-3,
+        w_priv: float = 1.3e-3,
         w_align: float = 0.02,
         img_class_weights: list[float] | None = None,
         pt_class_weights: list[float] | None = None,
+        class_weights: list[float] | None = None,
+        defect_weight: float | None = None,
+        dice_weight: float = 1.0,
+        pt_dice_weight: float = 1.0,
         pt_balance_ratio: float = 0.0,
         pt_rare_classes: list[int] | None = None,
     ):
         super().__init__()
         self.w_seg = w_seg
+        self.w_seg_shared = w_seg_shared
         self.w_cal = w_cal
         self.w_kl = w_kl
         self.w_quality = w_quality
@@ -120,6 +126,20 @@ class TokenOQPFLoss(nn.Module):
         self.w_align = w_align
         self.img_class_weights = img_class_weights
         self.pt_class_weights = pt_class_weights
+        # ``class_weights`` (per class id) overrides the per-modality lists;
+        # the scalar ``defect_weight`` is the legacy shorthand and applies to
+        # every defect id (2..C-1), leaving bg/bead at 1.0.
+        self.class_weights = class_weights
+        self.defect_weight = defect_weight
+        self.dice_weight = float(dice_weight)
+        self.pt_dice_weight = float(pt_dice_weight)
+        if class_weights is not None:
+            print(f"[loss] class_weights={list(class_weights)} "
+                  f"(class ids 0..{len(class_weights) - 1}), "
+                  f"dice_weight={self.dice_weight}", flush=True)
+        elif defect_weight is not None:
+            print(f"[loss] defect_weight={defect_weight} applied to ids >= 2, "
+                  f"dice_weight={self.dice_weight}", flush=True)
         self.pt_balance_ratio = float(pt_balance_ratio)
         self.pt_rare_classes = list(
             pt_rare_classes if pt_rare_classes is not None else [2]
@@ -180,68 +200,106 @@ class TokenOQPFLoss(nn.Module):
     ) -> dict[str, torch.Tensor]:
         zero = out["S_I"].sum() * 0.0
         c = out["img_logits"].shape[1]
-        w_img_cls = self._class_weights(
-            self.img_class_weights, out["img_logits"].device,
-            out["img_logits"].dtype, c,
-        )
-        w_pt_cls = self._class_weights(
-            self.pt_class_weights, out["S_I"].device, out["S_I"].dtype, c,
-        )
-
-        if roi_labels is not None:
-            # Dense ROI bbox: foreground and true background both participate;
-            # only padding / outside-ROI pixels are ignored.
-            target = roi_labels.to(out["img_logits"].device)
-            loss_img_ce = F.cross_entropy(
-                out["img_logits"], target, weight=w_img_cls,
-                ignore_index=255,
+        if self.class_weights is not None:
+            w_img_cls = self._class_weights(
+                self.class_weights, out["img_logits"].device,
+                out["img_logits"].dtype, c,
             )
-            loss_img_dice = _dice_dense(
-                out["img_logits"], target, c, w_img_cls, ignore_index=255
+            w_pt_cls = self._class_weights(
+                self.class_weights, out["S_I"].device, out["S_I"].dtype, c,
             )
+        elif self.defect_weight is not None:
+            w_img_cls = torch.ones(
+                c, device=out["img_logits"].device,
+                dtype=out["img_logits"].dtype,
+            )
+            w_img_cls[2:] = float(self.defect_weight)
+            w_pt_cls = w_img_cls.to(out["S_I"].device, out["S_I"].dtype)
         else:
-            valid_img = token_mask.bool()
-            if img_token_valid is not None:
-                valid_img = valid_img & img_token_valid.bool()
-            if bool(valid_img.any()):
-                logits = out["img_logits"][valid_img]       # [M,C,8,8]
-                target = img_labels[valid_img]              # [M,8,8]
-                loss_img_ce = F.cross_entropy(
-                    logits, target, weight=w_img_cls
-                )
-                loss_img_dice = _dice_tokens(logits, target, c, w_img_cls)
-            else:
-                loss_img_ce = zero
-                loss_img_dice = zero
+            w_img_cls = self._class_weights(
+                self.img_class_weights, out["img_logits"].device,
+                out["img_logits"].dtype, c,
+            )
+            w_pt_cls = self._class_weights(
+                self.pt_class_weights, out["S_I"].device, out["S_I"].dtype, c,
+            )
 
         if point_valid is None:
             point_valid = [
                 torch.ones(x.shape[0], dtype=torch.bool, device=x.device)
                 for x in point_labels
             ]
-        ce_terms, dice_terms = [], []
-        for logits, target, mask in zip(
-            out["pt_logits"], point_labels, point_valid
-        ):
-            if logits.shape[1] == 0:
-                continue
-            mask = mask.bool()
-            if bool(mask.any()):
-                mask = self._balanced_point_mask(target, mask)
-                ce_terms.append(F.cross_entropy(
-                    logits[0][mask], target[mask], weight=w_pt_cls
-                ))
-                # CE already applies pt_class_weights; weighting Dice again
-                # double-counts the rare classes and destabilises its
-                # precision/recall balance.
-                dice_terms.append(
-                    _dice_points(logits[0], target, mask, c, weights=None)
+
+        def image_seg_terms(img_logits):
+            if roi_labels is not None:
+                # Dense ROI bbox: foreground and true background both
+                # participate; only padding / outside-ROI pixels are ignored.
+                target = roi_labels.to(img_logits.device)
+                ce = F.cross_entropy(
+                    img_logits, target, weight=w_img_cls, ignore_index=255
                 )
-        loss_pt_ce = torch.stack(ce_terms).mean() if ce_terms else zero
-        loss_pt_dice = torch.stack(dice_terms).mean() if dice_terms else zero
-        loss_seg = 0.5 * (loss_img_ce + loss_pt_ce) + 0.5 * (
-            loss_img_dice + loss_pt_dice
+                dice = _dice_dense(
+                    img_logits, target, c, w_img_cls, ignore_index=255
+                )
+                return ce, dice
+            valid_img = token_mask.bool()
+            if img_token_valid is not None:
+                valid_img = valid_img & img_token_valid.bool()
+            if not bool(valid_img.any()):
+                return zero, zero
+            logits = img_logits[valid_img]                  # [M,C,8,8]
+            target = img_labels[valid_img]                  # [M,8,8]
+            return (
+                F.cross_entropy(logits, target, weight=w_img_cls),
+                _dice_tokens(logits, target, c, w_img_cls),
+            )
+
+        def point_seg_terms(pt_logits):
+            ce_terms, dice_terms = [], []
+            for logits, target, mask in zip(
+                pt_logits, point_labels, point_valid
+            ):
+                if logits.shape[1] == 0:
+                    continue
+                mask = mask.bool()
+                if bool(mask.any()):
+                    mask = self._balanced_point_mask(target, mask)
+                    ce_terms.append(F.cross_entropy(
+                        logits[0][mask], target[mask], weight=w_pt_cls
+                    ))
+                    # CE already applies pt_class_weights; weighting Dice
+                    # again double-counts the rare classes and destabilises
+                    # its precision/recall balance.
+                    dice_terms.append(
+                        _dice_points(logits[0], target, mask, c, weights=None)
+                    )
+            ce = torch.stack(ce_terms).mean() if ce_terms else zero
+            dice = torch.stack(dice_terms).mean() if dice_terms else zero
+            return ce, dice
+
+        img_ce, img_dice = image_seg_terms(out["img_logits"])
+        pt_ce, pt_dice = point_seg_terms(out["pt_logits"])
+        # C2-a: keep the CE term at its original scale and only amplify Dice,
+        # so changing dice_weight does not shrink the total segmentation
+        # gradient (the /(1+w) form did).
+        loss_seg = (
+            0.5 * (img_ce + pt_ce)
+            + 0.5 * (self.dice_weight * img_dice
+                     + self.pt_dice_weight * pt_dice)
         )
+
+        # Auxiliary loss on the shared decoder alone (training only).
+        loss_seg_shared = zero
+        if self.w_seg_shared > 0 and out.get("shared_img_logits") is not None:
+            s_img_ce, s_img_dice = image_seg_terms(out["shared_img_logits"])
+            s_pt_ce, s_pt_dice = point_seg_terms(
+                out.get("shared_pt_logits") or []
+            )
+            loss_seg_shared = (
+                0.5 * (s_img_ce + s_pt_ce)
+                + 0.5 * (self.dice_weight * s_img_dice
+                         + self.pt_dice_weight * s_pt_dice)
+            )
 
         w_img = token_mask.float()
         if has_point_ctx is None:
@@ -298,6 +356,7 @@ class TokenOQPFLoss(nn.Module):
 
         total = (
             self.w_seg * loss_seg
+            + self.w_seg_shared * loss_seg_shared
             + self.w_cal * loss_cal
             + self.w_kl * loss_kl
             + self.w_quality * loss_quality
@@ -307,6 +366,7 @@ class TokenOQPFLoss(nn.Module):
         return {
             "total": total,
             "seg": loss_seg,
+            "seg_shared": loss_seg_shared,
             "cal": loss_cal,
             "cal_img": cal_img.mean(),
             "cal_pt": cal_pt.mean(),
