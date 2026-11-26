@@ -35,7 +35,7 @@ repository; OQ-PF replaces them with a single probabilistic patch-fusion block.
 ├── utils/                 # analysis, ablation and visualisation helpers
 │   ├── paper_stats.py / badcase_report.py
 │   ├── branch_ablation.py / modality_ablation.py
-│   ├── contribution_analysis.py / zero_pt_to_img.py
+│   ├── model_utils.py / split_vis_summary.py
 │   └── visualize_*.py
 ├── tests/cpu_shims/       # CPU stand-ins for pointnet2_ops / knn_cuda
 ├── configs/

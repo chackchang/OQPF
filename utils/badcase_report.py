@@ -29,7 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import train as T
-import contribution_analysis as CA
+import model_utils as MU
 from dataset.classes import DEFAULT_PATH as CLASSES_PATH, load_classes
 
 ASCII = {
@@ -44,12 +44,12 @@ def ascii_name(cfg, cid):
 
 
 def build(cli):
-    args, ckpt = CA.build_args(cli)
+    args, ckpt = MU.build_args(cli)
     device = torch.device(
         cli.device if torch.cuda.is_available() or cli.device == "cpu" else "cpu"
     )
     extractor, adapter, fusion, criterion, train_loader, val_loader = \
-        CA.build_model(args, device)
+        MU.build_model(args, device)
     return args, device, extractor, adapter, fusion, val_loader
 
 
@@ -122,7 +122,7 @@ def main():
     cli = ap.parse_args()
 
     cfg = load_classes(cli.classes)
-    args, ckpt = CA.build_args(SimpleNamespace(
+    args, ckpt = MU.build_args(SimpleNamespace(
         checkpoint=cli.checkpoint, data_root=cli.data_root,
         classes=cli.classes, device=cli.device,
     ))
@@ -131,7 +131,7 @@ def main():
         cli.device if torch.cuda.is_available() or cli.device == "cpu" else "cpu"
     )
     extractor, adapter, fusion, criterion, train_loader, val_loader = \
-        CA.build_model(args, device)
+        MU.build_model(args, device)
 
     canvases = collect_with_targets(
         args, device, extractor, adapter, fusion, val_loader
