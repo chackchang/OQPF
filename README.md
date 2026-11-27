@@ -15,6 +15,19 @@ branch). The point-private stream is pruned; image and point shared posteriors
 are fused by the quality-aware gPoE, and the 3D head receives PFA/geometry
 features plus a gated bilinear sample of the high-resolution 2D feature.*
 
+## Qualitative results
+
+Each row is `RGB | GT | Prediction | Overlay`. The top two frames were cropped
+from both sheets.
+
+**Validation split**
+
+![OQ-PF validation results](docs/results/overview_val_cropped.png)
+
+**Training split**
+
+![OQ-PF training results](docs/results/overview_train_cropped.png)
+
 ## Layout
 
 ```
