@@ -19,3 +19,6 @@ checkpoints/
 save_checkpoints/
 pred_maps/
 results/
+# curated qualitative result sheets used by README
+!docs/results/
+!docs/results/*.png
