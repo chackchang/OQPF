@@ -8,7 +8,7 @@ Point Feature Alignment (PFA) follow M3DM (Wang et al., CVPR 2023, MIT).
 M3DM's memory-bank decision layer and UFF are deliberately not part of this
 repository; OQ-PF replaces them with a single probabilistic patch-fusion block.
 
-![OQ-PF-B architecture](docs/assets/oqpf_b_architecture.png)
+![OQ-PF-B architecture](docs/assets/oqpf_b_architecture_v2.webp)
 
 *Architecture of the locked OQ-PF-B model (experiment B, `none-point-private`
 branch). The point-private stream is pruned; image and point shared posteriors
