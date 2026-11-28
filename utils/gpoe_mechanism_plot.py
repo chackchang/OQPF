@@ -30,6 +30,7 @@ MODELS = {
     "mid": "oqpf_labelme4_mid_seed2026",
     "final": "oqpf_labelme4_final_seed2026",
     "hybrid": "oqpf_labelme4_hybrid_seed2026",
+    "hybrid_v2": "oqpf_labelme4_hybrid_v2_seed2026",
 }
 COLORS = {
     "baseline": "#4C72B0",
@@ -37,6 +38,7 @@ COLORS = {
     "mid": "#55A868",
     "final": "#C44E52",
     "hybrid": "#7B52AB",
+    "hybrid_v2": "#7B52AB",
 }
 COMP_COLORS = {"image": "#3B6FB6", "point": "#E28E2B", "fused": "#7A4FA3"}
 
@@ -213,9 +215,12 @@ def main():
         k = int(np.argmax(np.abs(data["muI"][i] - data["muP"][i])))
         return i, k
 
-    if "hybrid" in all_data:
-        compare_pair = [m for m in ("mid", "hybrid") if m in all_data]
-        pdf_left, pdf_right = "mid", "hybrid"
+    hybrid_key = "hybrid_v2" if "hybrid_v2" in all_data else (
+        "hybrid" if "hybrid" in all_data else None
+    )
+    if hybrid_key is not None:
+        compare_pair = [m for m in ("mid", hybrid_key) if m in all_data]
+        pdf_left, pdf_right = "mid", hybrid_key
     else:
         compare_pair = [m for m in ("baseline", "mid") if m in all_data]
         pdf_left = "baseline" if "baseline" in all_data else compare_pair[0]
