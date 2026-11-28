@@ -87,9 +87,7 @@ class SharedVAE(nn.Module):
             self.var_scale = nn.Parameter(torch.tensor(2.5))
             # Hybrid uses a multiplicative degradation factor; the legacy
             # scalar path retains its archived -2.2 bias.
-            self.var_bias = nn.Parameter(
-                torch.tensor(-1.5 if self.hybrid_variance else -2.2)
-            )
+            self.var_bias = nn.Parameter(torch.tensor(-2.2))
 
         self.rec_head = mlp(latent, dim, hidden)
 
@@ -113,15 +111,17 @@ class SharedVAE(nn.Module):
 
         out = self.encoder(shared)
         mu, log_sigma = torch.split(out, self.latent, dim=-1)
-        sigma_base = F.softplus(log_sigma)
 
         if self.variance == "free":
-            return mu, sigma_base, None
+            return mu, F.softplus(log_sigma), None
 
         if quality_feature is None:
             raise ValueError("quality-feature modality needs `quality_feature`")
         s_hat = self.quality_head(quality_feature)
-        degradation_mult = 1.0 + F.softplus(
+        # Anchor the point base variance near the image scale (~0.12); the
+        # quality path then applies a modest multiplicative degradation.
+        sigma_base = F.softplus(log_sigma - 2.0)
+        degradation_mult = 1.0 + 0.5 * F.softplus(
             self.var_scale * s_hat + self.var_bias
         )
         return mu, sigma_base * degradation_mult, s_hat

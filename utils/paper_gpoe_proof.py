@@ -1,0 +1,300 @@
+"""Paper-level gPoE mechanism proof: 128-D disagreement projection + heatmaps."""
+from __future__ import annotations
+
+import argparse
+import gc
+import json
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import torch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT / "utils"))
+
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+from matplotlib import gridspec
+
+import train as T
+import model_utils as MU
+from dataset.classes import DEFAULT_PATH as CLASSES_PATH
+from PIL import Image
+
+MODELS = {
+    "baseline": "oqpf_labelme4_seed2026",
+    "mid": "oqpf_labelme4_mid_seed2026",
+    "hybrid_v2": "oqpf_labelme4_hybrid_v2_seed2026",
+}
+COLORS = {"baseline": "#4C72B0", "mid": "#55A868", "hybrid_v2": "#7B52AB"}
+COMP = {"image": "#3B6FB6", "point": "#E28E2B", "fused": "#7A4FA3"}
+
+
+def pearson(x, y):
+    x = np.asarray(x, dtype=np.float64)
+    y = np.asarray(y, dtype=np.float64)
+    if len(x) < 2:
+        return float("nan")
+    x = x - x.mean(); y = y - y.mean()
+    den = np.linalg.norm(x) * np.linalg.norm(y)
+    return float((x * y).sum() / den) if den > 1e-12 else float("nan")
+
+
+def expand_var(v, d):
+    v = np.asarray(v, dtype=np.float64)
+    return v if v.size > 1 else np.full(d, float(v.reshape(-1)[0]))
+
+
+def binned(x, y, edges):
+    idx = np.clip(np.digitize(x, edges[1:-1]), 0, len(edges) - 2)
+    cx, cy, cs = [], [], []
+    for b in range(len(edges) - 1):
+        vals = y[idx == b]
+        if len(vals) == 0:
+            continue
+        cx.append(float(x[idx == b].mean()))
+        cy.append(float(vals.mean()))
+        cs.append(float(vals.std()))
+    return np.asarray(cx), np.asarray(cy), np.asarray(cs)
+
+
+def gauss(x, mu, var):
+    var = max(float(var), 1e-9)
+    return np.exp(-0.5 * (x - float(mu)) ** 2 / var) / np.sqrt(2 * np.pi * var)
+
+
+@torch.no_grad()
+def collect(model_name, ckpt, data_root, split, checkpoints_root=""):
+    if checkpoints_root:
+        path = Path(checkpoints_root) / model_name / "best.pt"
+    else:
+        path = ROOT / "checkpoints" / ckpt / "best.pt"
+    args, _ = MU.build_args(SimpleNamespace(
+        checkpoint=str(path), data_root=data_root,
+        classes=str(CLASSES_PATH), device="cuda",
+    ))
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    extractor, adapter, fusion, _, _, loader = MU.build_model(args, device)
+    extractor.eval(); adapter.eval(); fusion.eval()
+
+    pieces = []
+    records = []
+    for raw in loader:
+        batch = T.move_native(raw, device)
+        out, _ = T.run_forward_native(
+            batch, extractor, adapter, fusion, device, args, sample=False
+        )
+        valid = (out["has_point"].bool() & out["token_mask"].bool())[0]
+        s = out["s_P"].float().squeeze(-1)[0][valid].cpu().numpy()
+        w = (
+            (out["alpha_P"].float() * out["T_P"].float())
+            / (out["alpha_I"].float() * out["T_I"].float()
+               + out["alpha_P"].float() * out["T_P"].float()).clamp_min(1e-8)
+        ).mean(-1)[0][valid].cpu().numpy()
+        g = out["g_I"].float().mean(-1)[0][valid].cpu().numpy()
+        vars_full = out["varsigma_P"].float()[0][valid].cpu().numpy()
+        sigi_full = out["Sigma_I"].float()[0][valid].cpu().numpy()
+        pieces.append({
+            "s": s, "w": w, "g": g,
+            "vars_mean": vars_full.mean(-1),
+            "sigi_mean": sigi_full.mean(-1),
+            "muI": out["mu_I"].float()[0][valid].cpu().numpy(),
+            "muP": out["mu_P"].float()[0][valid].cpu().numpy(),
+            "mu": out["mu"].float()[0][valid].cpu().numpy(),
+            "SigmaI": sigi_full,
+            "varsigma": vars_full,
+            "Sigma": out["Sigma"].float()[0][valid].cpu().numpy(),
+        })
+        coords = batch["patch_coords"][0].cpu().numpy()[valid.cpu().numpy()]
+        records.append({
+            "frame": batch["frames"][0],
+            "coords": coords,
+            "s": s, "w": w,
+        })
+    data = {k: np.concatenate([p[k] for p in pieces]) for k in pieces[0]}
+    data["records"] = records
+    print(f"[proof] {model_name}: tokens={len(data['s'])}", flush=True)
+    del extractor, adapter, fusion, loader
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+    return data
+
+
+def project(data, idx):
+    u = data["muI"][idx] - data["muP"][idx]
+    u = u / max(np.linalg.norm(u), 1e-12)
+    d = len(u)
+    def one(mu, var):
+        return float(mu @ u), float((expand_var(var, d) * u * u).sum())
+    return one(data["muI"][idx], data["SigmaI"][idx]), \
+           one(data["muP"][idx], data["varsigma"][idx]), \
+           one(data["mu"][idx], data["Sigma"][idx]), u
+
+
+def draw_projection(ax, data, idx, title):
+    (mi, vi), (mp, vp), (mf, vf), _ = project(data, idx)
+    lo = min(mi - 4 * np.sqrt(vi), mp - 4 * np.sqrt(vp), mf - 4 * np.sqrt(vf))
+    hi = max(mi + 4 * np.sqrt(vi), mp + 4 * np.sqrt(vp), mf + 4 * np.sqrt(vf))
+    x = np.linspace(lo, hi, 600)
+    ax.plot(x, gauss(x, mi, vi), color=COMP["image"], ls="--", lw=2,
+            label="Image posterior")
+    ax.plot(x, gauss(x, mp, vp), color=COMP["point"], ls="--", lw=2,
+            label="Point posterior")
+    ax.plot(x, gauss(x, mf, vf), color=COMP["fused"], lw=3,
+            label="gPoE fused")
+    ax.axvline(mf, color=COMP["fused"], lw=1, alpha=0.55)
+    ax.set_title(title, fontsize=11)
+    ax.set_xlabel("projection onto disagreement axis")
+    ax.set_ylabel("density")
+    ax.grid(alpha=0.18)
+
+
+def heat_panel(ax, data, frame, field, cmap, title):
+    rec = next((r for r in data["records"] if r["frame"] == frame), None)
+    if rec is None:
+        raise RuntimeError(f"frame {frame} not found")
+    meta = json.loads((Path(data["data_root"]) / data["split"] / frame / "meta.json").read_text())
+    gy, gx = int(meta["grid"][0]), int(meta["grid"][1])
+    p = int(meta["patch_size"])
+    s_map = np.full((gy, gx), np.nan, dtype=np.float32)
+    coords = rec["coords"]
+    vals = rec[field]
+    s_map[coords[:, 0], coords[:, 1]] = vals
+    y0 = max(0, int(coords[:, 0].min()) - 3)
+    y1 = min(gy, int(coords[:, 0].max()) + 4)
+    x0 = max(0, int(coords[:, 1].min()) - 3)
+    x1 = min(gx, int(coords[:, 1].max()) + 4)
+    rgb_path = Path(data["data_root"]) / data["split"] / frame / "rgb.png"
+    rgb = np.asarray(Image.open(rgb_path).convert("RGB"))
+    rgb_crop = rgb[y0 * p:y1 * p, x0 * p:x1 * p]
+    heat = s_map[y0:y1, x0:x1]
+    heat = np.nan_to_num(heat, nan=0.0)
+    heat = np.asarray(
+        Image.fromarray(heat).resize(
+            (rgb_crop.shape[1], rgb_crop.shape[0]), Image.Resampling.NEAREST
+        )
+    )
+    ax.imshow(rgb_crop)
+    im = ax.imshow(heat, cmap=cmap, alpha=0.55)
+    ax.axis("off")
+    ax.set_title(title, fontsize=11)
+    plt.colorbar(im, ax=ax, fraction=0.035, pad=0.015)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--data-root", default=str(ROOT / "datasets/waam_official"))
+    ap.add_argument("--split", default="val")
+    ap.add_argument("--checkpoints-root", default="")
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--json-out", default="")
+    ap.add_argument("--heat-frame", default="frame_0007")
+    args = ap.parse_args()
+
+    data = {}
+    for name, ckpt in MODELS.items():
+        data[name] = collect(name, ckpt, args.data_root, args.split,
+                             args.checkpoints_root)
+        data[name]["data_root"] = args.data_root
+        data[name]["split"] = args.split
+
+    ref = data["baseline"]
+    s = ref["s"]
+    edges = np.unique(np.quantile(s, np.linspace(0, 1, 11)))
+    if len(edges) < 3:
+        edges = np.linspace(s.min(), s.max(), 11)
+
+    def qidx(arr, q):
+        order = np.argsort(arr)
+        return int(order[int(q * (len(order) - 1))])
+
+    high = qidx(data["hybrid_v2"]["s"], 0.10)
+    low = qidx(data["hybrid_v2"]["s"], 0.95)
+
+    plt.rcParams.update({
+        "font.family": "DejaVu Sans", "font.size": 10,
+        "axes.titlesize": 11.5, "axes.labelsize": 10,
+        "legend.fontsize": 8.5, "xtick.labelsize": 9, "ytick.labelsize": 9,
+    })
+    fig = plt.figure(figsize=(18, 11.5), dpi=300, constrained_layout=True)
+    gs = gridspec.GridSpec(2, 3, figure=fig)
+    ax_a = fig.add_subplot(gs[0, 0])
+    ax_b = fig.add_subplot(gs[0, 1])
+    ax_c = fig.add_subplot(gs[0, 2])
+    ax_d = fig.add_subplot(gs[1, 0])
+    ax_e = fig.add_subplot(gs[1, 1])
+    ax_f = fig.add_subplot(gs[1, 2])
+
+    for name in ("baseline", "mid", "hybrid_v2"):
+        x, y, sd = binned(data[name]["s"], data[name]["vars_mean"], edges)
+        r = pearson(data[name]["s"], data[name]["vars_mean"])
+        ax_a.plot(x, y, color=COLORS[name], marker="o", ms=3.5, lw=2.2,
+                  label=f"{name} (r={r:+.2f})")
+        ax_a.fill_between(x, y - sd, y + sd, color=COLORS[name], alpha=0.12)
+    ax_a.set_title("A  Quality-conditioned variance response", loc="left",
+                   fontweight="bold")
+    ax_a.set_xlabel(r"geometric badness $s_P$")
+    ax_a.set_ylabel(r"mean point variance $\bar{\varsigma}_P$")
+    ax_a.grid(alpha=0.18)
+    ax_a.legend(frameon=False)
+
+    for name in ("baseline", "hybrid_v2"):
+        x, y, sd = binned(data[name]["s"], data[name]["w"], edges)
+        ax_b.plot(x, y, color=COLORS[name], lw=2.2, marker="o", ms=3.5,
+                  label=f"{name} $w_P$ (r={pearson(data[name]['s'], data[name]['w']):+.2f})")
+        xg, yg, sdg = binned(data[name]["s"], data[name]["g"], edges)
+        ax_b.plot(xg, yg, color=COLORS[name], lw=2.0, ls="--", marker="s", ms=3,
+                  label=f"{name} $g_I$ (r={pearson(data[name]['s'], data[name]['g']):+.2f})")
+    ax_b.set_title("B  Dynamic reweighting and private gating", loc="left",
+                   fontweight="bold")
+    ax_b.set_xlabel(r"geometric badness $s_P$")
+    ax_b.set_ylabel("weight / gate value")
+    ax_b.grid(alpha=0.18)
+    ax_b.set_ylim(0.33, 0.63)
+    ax_b.legend(loc="center left", bbox_to_anchor=(0.01, 0.30), ncol=2,
+                fontsize=7.2, frameon=True, framealpha=0.92,
+                borderpad=0.3, handlelength=1.5, columnspacing=0.8)
+
+    draw_projection(ax_c, data["hybrid_v2"], high,
+                    "C  Hybrid-v2: high-quality token\n"
+                    f"$s_P={data['hybrid_v2']['s'][high]:.3f}$")
+    draw_projection(ax_d, data["hybrid_v2"], low,
+                    "D  Hybrid-v2: low-quality token\n"
+                    f"$s_P={data['hybrid_v2']['s'][low]:.3f}$")
+    ax_c.legend(frameon=False)
+    ax_d.legend(frameon=False)
+
+    heat_panel(ax_e, data["hybrid_v2"], args.heat_frame, "s", "magma",
+               f"E  {args.heat_frame}: geometric badness $s_P$")
+    heat_panel(ax_f, data["hybrid_v2"], args.heat_frame, "w", "viridis",
+               f"F  {args.heat_frame}: point fusion weight $w_P$")
+
+    fig.suptitle("Quality-Aware gPoE Dynamic Modulation and Spatial Adaptation",
+                 fontsize=16, fontweight="bold")
+    out = Path(args.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    print(f"[proof] saved {out}", flush=True)
+
+    if args.json_out:
+        summary = {}
+        for name, d in data.items():
+            summary[name] = {
+                "tokens": int(len(d["s"])),
+                "corr_sP_varsigmaP": pearson(d["s"], d["vars_mean"]),
+                "corr_sP_wP": pearson(d["s"], d["w"]),
+                "corr_sP_gI": pearson(d["s"], d["g"]),
+            }
+        Path(args.json_out).write_text(json.dumps(summary, indent=2), encoding="utf-8")
+        print(f"[proof] saved {args.json_out}", flush=True)
+
+
+if __name__ == "__main__":
+    main()
