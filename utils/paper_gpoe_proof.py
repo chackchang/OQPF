@@ -191,6 +191,65 @@ def heat_panel(ax, data, frame, field, cmap, title):
     plt.colorbar(im, ax=ax, fraction=0.035, pad=0.015)
 
 
+def heat_arrays(data, frame, field):
+    """Return a cropped RGB image and a patch-resolution heat map for one frame."""
+    rec = next((r for r in data["records"] if r["frame"] == frame), None)
+    if rec is None:
+        raise RuntimeError(f"frame {frame} not found")
+    meta = json.loads(
+        (Path(data["data_root"]) / data["split"] / frame / "meta.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    gy, gx = int(meta["grid"][0]), int(meta["grid"][1])
+    p = int(meta["patch_size"])
+    grid = np.full((gy, gx), np.nan, dtype=np.float32)
+    coords = rec["coords"]
+    grid[coords[:, 0], coords[:, 1]] = rec[field]
+    y0 = max(0, int(coords[:, 0].min()) - 3)
+    y1 = min(gy, int(coords[:, 0].max()) + 4)
+    x0 = max(0, int(coords[:, 1].min()) - 3)
+    x1 = min(gx, int(coords[:, 1].max()) + 4)
+    rgb = np.asarray(
+        Image.open(Path(data["data_root"]) / data["split"] / frame / "rgb.png").convert("RGB")
+    )
+    rgb_crop = rgb[y0 * p:y1 * p, x0 * p:x1 * p]
+    heat = np.nan_to_num(grid[y0:y1, x0:x1], nan=0.0)
+    heat = np.asarray(
+        Image.fromarray(heat).resize(
+            (rgb_crop.shape[1], rgb_crop.shape[0]), Image.Resampling.NEAREST
+        )
+    )
+    return rgb_crop, heat
+
+
+def draw_heat_triptych(fig, subspec, datasets, frame, field, cmap, title):
+    """Three architecture heat maps vertically aligned with one colorbar."""
+    sub = subspec.subgridspec(3, 1, hspace=0.08)
+    axes = []
+    images = []
+    values = []
+    for j, (name, data) in enumerate(datasets):
+        ax = fig.add_subplot(sub[j, 0])
+        rgb, heat = heat_arrays(data, frame, field)
+        values.append(heat)
+        ax.imshow(rgb)
+        images.append(ax.imshow(heat, cmap=cmap, alpha=0.55))
+        ax.text(
+            0.008, 0.96, name.replace("_", "-"), transform=ax.transAxes,
+            ha="left", va="top", fontsize=7.5, color="white",
+            bbox=dict(facecolor="black", alpha=0.35, pad=1.5, edgecolor="none"),
+        )
+        ax.axis("off")
+        axes.append(ax)
+    vmin = min(float(np.nanmin(v)) for v in values)
+    vmax = max(float(np.nanmax(v)) for v in values)
+    for im in images:
+        im.set_clim(vmin, vmax)
+    axes[0].set_title(title, fontsize=10.5, pad=6)
+    fig.colorbar(images[-1], ax=axes, fraction=0.025, pad=0.012)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--data-root", default=str(ROOT / "datasets/waam_official"))
@@ -232,8 +291,6 @@ def main():
     ax_b = fig.add_subplot(gs[0, 1])
     ax_c = fig.add_subplot(gs[0, 2])
     ax_d = fig.add_subplot(gs[1, 0])
-    ax_e = fig.add_subplot(gs[1, 1])
-    ax_f = fig.add_subplot(gs[1, 2])
 
     for name in ("baseline", "mid", "hybrid_v2"):
         x, y, sd = binned(data[name]["s"], data[name]["vars_mean"], edges)
@@ -248,10 +305,11 @@ def main():
     ax_a.grid(alpha=0.18)
     ax_a.legend(frameon=False)
 
-    for name in ("baseline", "hybrid_v2"):
+    for name in ("baseline", "mid", "hybrid_v2"):
         x, y, sd = binned(data[name]["s"], data[name]["w"], edges)
         ax_b.plot(x, y, color=COLORS[name], lw=2.2, marker="o", ms=3.5,
                   label=f"{name} $w_P$ (r={pearson(data[name]['s'], data[name]['w']):+.2f})")
+        ax_b.fill_between(x, y - sd, y + sd, color=COLORS[name], alpha=0.08)
         xg, yg, sdg = binned(data[name]["s"], data[name]["g"], edges)
         ax_b.plot(xg, yg, color=COLORS[name], lw=2.0, ls="--", marker="s", ms=3,
                   label=f"{name} $g_I$ (r={pearson(data[name]['s'], data[name]['g']):+.2f})")
@@ -260,10 +318,10 @@ def main():
     ax_b.set_xlabel(r"geometric badness $s_P$")
     ax_b.set_ylabel("weight / gate value")
     ax_b.grid(alpha=0.18)
-    ax_b.set_ylim(0.33, 0.63)
-    ax_b.legend(loc="center left", bbox_to_anchor=(0.01, 0.30), ncol=2,
-                fontsize=7.2, frameon=True, framealpha=0.92,
-                borderpad=0.3, handlelength=1.5, columnspacing=0.8)
+    ax_b.set_ylim(0.33, 0.76)
+    ax_b.legend(loc="upper left", bbox_to_anchor=(0.01, 0.99), ncol=3,
+                fontsize=6.6, frameon=True, framealpha=0.92,
+                borderpad=0.25, handlelength=1.3, columnspacing=0.65)
 
     draw_projection(ax_c, data["mid"], high,
                     "C  Mid: high-quality token\n"
@@ -274,10 +332,18 @@ def main():
     ax_c.legend(frameon=False)
     ax_d.legend(frameon=False)
 
-    heat_panel(ax_e, data["mid"], args.heat_frame, "s", "magma",
-               f"E  {args.heat_frame}: geometric badness $s_P$")
-    heat_panel(ax_f, data["mid"], args.heat_frame, "w", "viridis",
-               f"F  {args.heat_frame}: point fusion weight $w_P$")
+    draw_heat_triptych(
+        fig, gs[1, 1],
+        [(n, data[n]) for n in ("baseline", "mid", "hybrid_v2")],
+        args.heat_frame, "s", "magma",
+        f"E  {args.heat_frame}: geometric badness $s_P$",
+    )
+    draw_heat_triptych(
+        fig, gs[1, 2],
+        [(n, data[n]) for n in ("baseline", "mid", "hybrid_v2")],
+        args.heat_frame, "w", "viridis",
+        f"F  {args.heat_frame}: point fusion weight $w_P$",
+    )
 
     fig.suptitle("Quality-Aware gPoE Dynamic Modulation and Spatial Adaptation",
                  fontsize=16, fontweight="bold")

@@ -56,38 +56,44 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--data-root", default=str(ROOT / "datasets/waam_official_dy"))
     ap.add_argument("--split", default="val")
+    ap.add_argument("--baseline", default=str(ROOT / "checkpoints/oqpf_labelme_dy/baseline/best.pt"))
     ap.add_argument("--mid", default=str(ROOT / "checkpoints/oqpf_labelme_dy/mid/best.pt"))
-    ap.add_argument("--hybrid", default=str(ROOT / "checkpoints/oqpf_labelme_dy/hybrid/best.pt"))
+    ap.add_argument("--hybrid-v2", dest="hybrid_v2",
+                    default=str(ROOT / "checkpoints/oqpf_labelme_dy/hybrid_v2/best.pt"))
     ap.add_argument("--out", required=True)
     ap.add_argument("--device", default="cuda")
     cli = ap.parse_args()
 
     cfg = load_classes(str(CLASSES_PATH))
     lut = cfg.color_lut()
+    base = collect(cli.baseline, cli.data_root, cli.split, cli.device)
     mid = collect(cli.mid, cli.data_root, cli.split, cli.device)
-    hyb = collect(cli.hybrid, cli.data_root, cli.split, cli.device)
+    hyb = collect(cli.hybrid_v2, cli.data_root, cli.split, cli.device)
 
     rows = []
     for frame in sorted(mid):
+        pb, gb, _ = base[frame]
         pm, gm, _ = mid[frame]
         ph, gh, _ = hyb[frame]
         d = Path(cli.data_root) / cli.split / frame
         rgb = np.asarray(Image.open(d / "rgb.png").convert("RGB"))
         gt = np.asarray(Image.open(d / "label.png").convert("L"))
-        y0, y1, x0, x1 = crop_box(rgb, gt, [pm, ph])
+        y0, y1, x0, x1 = crop_box(rgb, gt, [pb, pm, ph])
         crop = (slice(y0, y1), slice(x0, x1))
+        pred_b = lut[pb[crop]]
         pred_m = lut[pm[crop]]
         pred_h = lut[ph[crop]]
         overlay = (
             rgb[crop].astype(np.float32) * 0.5
-            + pred_h.astype(np.float32) * 0.5
+            + pred_m.astype(np.float32) * 0.5
         ).clip(0, 255).astype(np.uint8)
         panels = [
             BR.panel(rgb[crop], f"{frame}  RGB"),
             BR.panel(lut[gt[crop]], "GT"),
+            BR.panel(pred_b, "Baseline prediction"),
             BR.panel(pred_m, "Mid prediction"),
-            BR.panel(pred_h, "Hybrid prediction"),
-            BR.panel(overlay, "Hybrid overlay"),
+            BR.panel(pred_h, "Hybrid-v2 prediction"),
+            BR.panel(overlay, "Mid overlay"),
         ]
         gap = Image.new("RGB", (10, panels[0].height), "white")
         row = Image.new(
