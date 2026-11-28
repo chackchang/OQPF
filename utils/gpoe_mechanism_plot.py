@@ -29,12 +29,14 @@ MODELS = {
     "dy": "oqpf_labelme4_dyn_seed2026",
     "mid": "oqpf_labelme4_mid_seed2026",
     "final": "oqpf_labelme4_final_seed2026",
+    "hybrid": "oqpf_labelme4_hybrid_seed2026",
 }
 COLORS = {
     "baseline": "#4C72B0",
     "dy": "#DD8452",
     "mid": "#55A868",
     "final": "#C44E52",
+    "hybrid": "#7B52AB",
 }
 COMP_COLORS = {"image": "#3B6FB6", "point": "#E28E2B", "fused": "#7A4FA3"}
 
@@ -111,14 +113,14 @@ def pdf(x, mu, var):
     return np.exp(-0.5 * (x - float(mu)) ** 2 / var) / np.sqrt(2 * np.pi * var)
 
 
-def draw_pdf_panel(ax, data, idx, title):
+def draw_pdf_panel(ax, data, idx, title, k_override=None):
     mu_i = data["muI"][idx]
     mu_p = data["muP"][idx]
-    k = int(np.argmax(np.abs(mu_i - mu_p)))
+    k = int(np.argmax(np.abs(mu_i - mu_p))) if k_override is None else int(k_override)
     mi, mp, mf = float(mu_i[k]), float(mu_p[k]), float(data["mu"][idx, k])
     vi = float(data["SigmaI_vec"][idx, k])
-    # varsigma_P is a scalar point variance shared across latent dimensions.
-    vp = float(data["varsigma"][idx])
+    vv = data["varsigma_vec"][idx]
+    vp = float(vv[k]) if vv.size > 1 else float(vv[0])
     vf = float(data["Sigma"][idx, k])
     lo = min(mi - 4 * np.sqrt(vi), mp - 4 * np.sqrt(vp), mf - 4 * np.sqrt(vf))
     hi = max(mi + 4 * np.sqrt(vi), mp + 4 * np.sqrt(vp), mf + 4 * np.sqrt(vf))
@@ -141,14 +143,23 @@ def main():
     ap.add_argument("--data-root", default=str(ROOT / "datasets/waam_official"))
     ap.add_argument("--split", default="val")
     ap.add_argument("--checkpoints-root", default="",
-                    help="Archive root with <baseline|dy|mid|final>/best.pt; "
+                    help="Archive root with <baseline|dy|mid|final|hybrid>/best.pt; "
                          "empty uses the server checkpoint names")
+    ap.add_argument("--models", default="baseline,dy,mid,final",
+                    help="comma-separated model names to plot")
     ap.add_argument("--out", required=True)
     ap.add_argument("--json-out", default="")
     args = ap.parse_args()
+    selected = [m.strip() for m in args.models.split(",") if m.strip()]
+    if not selected:
+        raise ValueError("--models must contain at least one model")
+    unknown = sorted(set(selected) - set(MODELS))
+    if unknown:
+        raise ValueError(f"unknown models: {unknown}; available: {sorted(MODELS)}")
 
     all_data = {}
-    for name, ckpt in MODELS.items():
+    for name in selected:
+        ckpt = MODELS[name]
         if args.checkpoints_root:
             ckpt_path = Path(args.checkpoints_root) / name / "best.pt"
         else:
@@ -157,7 +168,8 @@ def main():
             name, str(ckpt_path), args.data_root, args.split,
         )
 
-    base = all_data["baseline"]
+    ref_name = "baseline" if "baseline" in all_data else selected[0]
+    base = all_data[ref_name]
     lengths = {k: len(v["s"]) for k, v in all_data.items()}
     if len(set(lengths.values())) != 1:
         raise RuntimeError(f"token count mismatch: {lengths}")
@@ -173,19 +185,46 @@ def main():
 
     # Use each model's own high/low representatives so the panels show the
     # model's actual quality response rather than forcing one model's token
-    # ranking onto another model.  The low-quality representative is chosen
-    # among the worst 10% of s_P tokens with the largest predicted point
-    # variance, which is exactly the "bad / hole" regime the mechanism figure
-    # is meant to expose.
-    def low_quality_idx(data):
+    # ranking onto another model.  For hybrid point variance the low-quality
+    # representative is restricted to the worst 5% of s_P and, when possible,
+    # to a latent channel where varsigma_P > Sigma_I.
+    def low_quality_case(data):
         order = np.argsort(data["s"])
-        worst = order[int(0.90 * (len(order) - 1)):]
-        return int(worst[np.argmax(data["varsigma"][worst])])
+        worst = order[int(0.95 * (len(order) - 1)):]
+        best = None
+        for i in worst:
+            vv = data["varsigma_vec"][i]
+            si = data["SigmaI_vec"][i]
+            if vv.size <= 1:
+                continue
+            diff = vv - si
+            good = np.where(diff > 0)[0]
+            if len(good) == 0:
+                continue
+            k = int(good[np.argmax(diff[good])])
+            score = float(diff[k])
+            if best is None or score > best[0]:
+                best = (score, int(i), k)
+        if best is not None:
+            return best[1], best[2]
+        # Legacy scalar variance (mid): use the worst-5% token with the
+        # largest scalar point variance and choose the most separated channel.
+        i = int(worst[np.argmax(data["varsigma"][worst])])
+        k = int(np.argmax(np.abs(data["muI"][i] - data["muP"][i])))
+        return i, k
 
-    base_hi = quantile_idx(all_data["baseline"], 0.10)
-    base_lo = low_quality_idx(all_data["baseline"])
-    mid_hi = quantile_idx(all_data["mid"], 0.10)
-    mid_lo = low_quality_idx(all_data["mid"])
+    if "hybrid" in all_data:
+        compare_pair = [m for m in ("mid", "hybrid") if m in all_data]
+        pdf_left, pdf_right = "mid", "hybrid"
+    else:
+        compare_pair = [m for m in ("baseline", "mid") if m in all_data]
+        pdf_left = "baseline" if "baseline" in all_data else compare_pair[0]
+        pdf_right = "mid" if "mid" in all_data else compare_pair[-1]
+
+    left_hi = quantile_idx(all_data[pdf_left], 0.10)
+    right_hi = quantile_idx(all_data[pdf_right], 0.10)
+    left_lo, left_lo_k = low_quality_case(all_data[pdf_left])
+    right_lo, right_lo_k = low_quality_case(all_data[pdf_right])
 
     plt.rcParams.update({
         "font.family": "DejaVu Sans",
@@ -214,8 +253,8 @@ def main():
     ax_a.grid(alpha=0.18)
     ax_a.legend(frameon=False)
 
-    # B: dynamic switching and image-private compensation
-    for name in ("baseline", "mid"):
+    # B: dynamic switching and decoupled private gating
+    for name in compare_pair:
         data = all_data[name]
         r_w = _pearson(data["s"], data["w"])
         r_g = _pearson(data["s"], data["g"])
@@ -226,7 +265,7 @@ def main():
         xg, yg, sdg = binned_stats(data["s"], data["g"], edges)
         ax_b.plot(xg, yg, color=COLORS[name], lw=2.0, ls="--", marker="s", ms=3,
                   label=f"{name} $g_I$ (r={r_g:+.2f})")
-    ax_b.set_title("B  Dynamic fusion and private-image compensation", loc="left",
+    ax_b.set_title("B  Dynamic fusion and decoupled private gating", loc="left",
                    fontweight="bold")
     ax_b.set_xlabel(r"geometry badness $s_P$")
     ax_b.set_ylabel("weight / gate value")
@@ -241,20 +280,22 @@ def main():
         handlelength=1.5, columnspacing=0.8,
     )
 
-    draw_pdf_panel(ax_c, all_data["baseline"], base_hi,
-                   "C  Baseline: high-quality token")
-    draw_pdf_panel(ax_d, all_data["baseline"], base_lo,
-                   "D  Baseline: low-quality token")
-    draw_pdf_panel(ax_e, all_data["mid"], mid_hi,
-                   "E  Mid: high-quality token")
-    draw_pdf_panel(ax_f, all_data["mid"], mid_lo,
-                   "F  Mid: low-quality token")
+    left_label = pdf_left.capitalize()
+    right_label = pdf_right.capitalize()
+    draw_pdf_panel(ax_c, all_data[pdf_left], left_hi,
+                   f"C  {left_label}: high-quality token")
+    draw_pdf_panel(ax_d, all_data[pdf_left], left_lo,
+                   f"D  {left_label}: low-quality token", k_override=left_lo_k)
+    draw_pdf_panel(ax_e, all_data[pdf_right], right_hi,
+                   f"E  {right_label}: high-quality token")
+    draw_pdf_panel(ax_f, all_data[pdf_right], right_lo,
+                   f"F  {right_label}: low-quality token", k_override=right_lo_k)
     ax_c.legend(frameon=False)
     for ax in (ax_d, ax_e, ax_f):
         ax.legend(frameon=False)
 
     fig.suptitle(
-        "gPoE dynamic modulation and image-private compensation",
+        "gPoE dynamic modulation and decoupled private gating",
         fontsize=15, fontweight="bold",
     )
     out = Path(args.out)

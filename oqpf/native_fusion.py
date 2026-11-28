@@ -36,6 +36,7 @@ class TokenOQPFFusionBlock(nn.Module):
         local_apply_point: bool = True,
         local_scale_init: float = 0.1,
         pt_use_fused: bool = True,
+        hybrid_variance: bool = True,
     ):
         super().__init__()
         self.d = d
@@ -56,7 +57,10 @@ class TokenOQPFFusionBlock(nn.Module):
         # memorising train-only appearance/geometry.
         self.priv_drop = nn.Dropout(p=0.25)
 
-        self.vae = SharedPrivateVAE(dim=d, latent=latent, hidden=vae_hidden)
+        self.vae = SharedPrivateVAE(
+            dim=d, latent=latent, hidden=vae_hidden,
+            hybrid_variance=hybrid_variance,
+        )
 
         self.dec_rgb = mlp(latent, d)
         self.dec_pt = mlp(latent, d)

@@ -27,6 +27,9 @@ def build_args(cli) -> tuple[argparse.Namespace, dict]:
                          "--classes", cli.classes])
     for key, value in ckpt.get("args", {}).items():
         setattr(args, key, value)
+    # Archived pre-hybrid checkpoints have no flag and must use the legacy
+    # scalar point-variance head even though the new default config is hybrid.
+    args.hybrid_variance = bool(ckpt.get("args", {}).get("hybrid_variance", False))
     args.data_root = cli.data_root
     args.classes = cli.classes
     args.num_classes = cfg.num_classes

@@ -11,18 +11,19 @@ In OQ-PF the VAE acts on the *shared* feature only. Private features stay
 deterministic in `native_fusion.py` and are never passed through a VAE, matching the
 method's shared/private split.
 
-The image posterior predicts a diagonal variance, following the reference
-parameterization ``Normal(mu, softplus(log_sigma))``. The point posterior
-predicts the mean only; its scalar variance is set by the quality predicted
-from the projected point feature, ``softplus(a*s_hat+b)``.
+The image posterior predicts a diagonal base semantic variance following the
+reference parameterization ``Normal(mu, softplus(log_sigma))``.  The hybrid
+point posterior is symmetric: it also predicts a ``latent``-dimensional base
+variance, then multiplies it by an explicit quality-conditioned degradation
+factor.  The legacy scalar-quality point head is retained only so archived
+pre-hybrid checkpoints remain loadable.
 
 Encoder and decoder follow the reference's two-layer MLP:
 
     encoder: Linear(d, hidden) -> LeakyReLU -> Linear(hidden, 2*latent)
     decoder: Linear(latent, hidden) -> LeakyReLU -> Linear(hidden, d)
 
-with ``hidden=128`` by default. The point posterior encoder outputs ``latent``
-instead of ``2*latent`` because its variance comes from quality.
+with ``hidden=128`` by default.
 """
 
 from __future__ import annotations
@@ -59,7 +60,12 @@ class SharedVAE(nn.Module):
     """
 
     def __init__(
-        self, dim: int, latent: int, variance: str = "free", hidden: int = 128
+        self,
+        dim: int,
+        latent: int,
+        variance: str = "free",
+        hidden: int = 128,
+        hybrid_variance: bool = True,
     ):
         super().__init__()
         if variance not in ("free", "quality"):
@@ -67,16 +73,23 @@ class SharedVAE(nn.Module):
         self.variance = variance
         self.latent = latent
         self.hidden = hidden
+        self.hybrid_variance = bool(hybrid_variance)
 
-        if variance == "free":
-            # Encoder output split into mu and log_sigma, as in the reference.
+        if variance == "free" or self.hybrid_variance:
+            # Symmetric base posterior: mu and log_sigma for every modality.
             self.encoder = mlp(dim, 2 * latent, hidden)
         else:
-            # Mean-only encoder; variance is quality-derived.
+            # Legacy quality head kept for archived pre-hybrid checkpoints.
             self.encoder = mlp(dim, latent, hidden)
+
+        if variance == "quality":
             self.quality_head = mlp(dim, 1, hidden)
             self.var_scale = nn.Parameter(torch.tensor(2.5))
-            self.var_bias = nn.Parameter(torch.tensor(-2.2))
+            # Hybrid uses a multiplicative degradation factor; the legacy
+            # scalar path retains its archived -2.2 bias.
+            self.var_bias = nn.Parameter(
+                torch.tensor(-1.5 if self.hybrid_variance else -2.2)
+            )
 
         self.rec_head = mlp(latent, dim, hidden)
 
@@ -89,17 +102,29 @@ class SharedVAE(nn.Module):
 
         ``s_hat`` is None for the free-variance modality.
         """
+        if self.variance == "quality" and not self.hybrid_variance:
+            # Legacy scalar quality path for archived pre-hybrid checkpoints.
+            if quality_feature is None:
+                raise ValueError("quality-feature modality needs `quality_feature`")
+            mu = self.encoder(shared)
+            s_hat = self.quality_head(quality_feature)
+            sigma = F.softplus(self.var_scale * s_hat + self.var_bias)
+            return mu, sigma, s_hat
+
+        out = self.encoder(shared)
+        mu, log_sigma = torch.split(out, self.latent, dim=-1)
+        sigma_base = F.softplus(log_sigma)
+
         if self.variance == "free":
-            out = self.encoder(shared)
-            mu, log_sigma = torch.split(out, self.latent, dim=-1)
-            return mu, F.softplus(log_sigma), None
+            return mu, sigma_base, None
 
         if quality_feature is None:
             raise ValueError("quality-feature modality needs `quality_feature`")
-        mu = self.encoder(shared)
         s_hat = self.quality_head(quality_feature)
-        sigma = F.softplus(self.var_scale * s_hat + self.var_bias)
-        return mu, sigma, s_hat
+        degradation_mult = 1.0 + F.softplus(
+            self.var_scale * s_hat + self.var_bias
+        )
+        return mu, sigma_base * degradation_mult, s_hat
 
     def reconstruct(self, mu: torch.Tensor) -> torch.Tensor:
         return self.rec_head(mu)
@@ -125,10 +150,19 @@ class SharedPrivateVAE(nn.Module):
     deterministic and lives in `native_fusion.py`.
     """
 
-    def __init__(self, dim: int, latent: int, hidden: int = 128):
+    def __init__(
+        self,
+        dim: int,
+        latent: int,
+        hidden: int = 128,
+        hybrid_variance: bool = True,
+    ):
         super().__init__()
         self.image = SharedVAE(dim, latent, variance="free", hidden=hidden)
-        self.point = SharedVAE(dim, latent, variance="quality", hidden=hidden)
+        self.point = SharedVAE(
+            dim, latent, variance="quality", hidden=hidden,
+            hybrid_variance=hybrid_variance,
+        )
 
     def forward(
         self,

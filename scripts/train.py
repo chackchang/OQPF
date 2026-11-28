@@ -86,6 +86,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-pt-use-fused", dest="pt_use_fused",
                    action="store_false",
                    help="diagnostic: remove the gamma*LN(F_P) residual")
+    p.add_argument("--hybrid-variance", dest="hybrid_variance",
+                   action="store_true", default=True,
+                   help="symmetric latent point variance + explicit quality modulation")
+    p.add_argument("--legacy-variance", dest="hybrid_variance",
+                   action="store_false",
+                   help="load/run archived scalar-quality point variance")
     p.add_argument("--pt-balance-ratio", default=1.0, type=float,
                    help="common:rare point sampling ratio; 0 disables")
     p.add_argument("--pt-rare-classes", nargs="+", type=int, default=[2],
@@ -422,6 +428,7 @@ def build_components_native(args, device, meta):
         local_apply_point=args.local_apply_point,
         local_scale_init=args.local_scale_init,
         pt_use_fused=args.pt_use_fused,
+        hybrid_variance=getattr(args, "hybrid_variance", True),
     ).to(device)
     criterion = TokenOQPFLoss(
         w_seg=args.w_seg,

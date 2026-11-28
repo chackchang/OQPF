@@ -15,6 +15,7 @@ roi_class: 1              # primary class id used to seed bead instances
 point_include_background: true  # include ROI class-0 points in point CE/Dice
 point_norm: axis          # preserve local z instead of isotropic unit-sphere scale
 pt_use_fused: true        # point head residual: gamma * LN(F_P)
+hybrid_variance: true     # symmetric point base variance + quality degradation multiplier
 pt_balance_ratio: 2.0     # point common:rare = 2:1
 pt_rare_classes: [2, 3, 4]  # depression, spatter, lack-of-fusion
 classes: configs/classes.yaml  # class names/ids/colors; num_classes derives from it
