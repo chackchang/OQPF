@@ -159,7 +159,11 @@ def heat_panel(ax, data, frame, field, cmap, title):
     rec = next((r for r in data["records"] if r["frame"] == frame), None)
     if rec is None:
         raise RuntimeError(f"frame {frame} not found")
-    meta = json.loads((Path(data["data_root"]) / data["split"] / frame / "meta.json").read_text())
+    meta = json.loads(
+        (Path(data["data_root"]) / data["split"] / frame / "meta.json").read_text(
+            encoding="utf-8"
+        )
+    )
     gy, gx = int(meta["grid"][0]), int(meta["grid"][1])
     p = int(meta["patch_size"])
     s_map = np.full((gy, gx), np.nan, dtype=np.float32)
@@ -214,8 +218,8 @@ def main():
         order = np.argsort(arr)
         return int(order[int(q * (len(order) - 1))])
 
-    high = qidx(data["hybrid_v2"]["s"], 0.10)
-    low = qidx(data["hybrid_v2"]["s"], 0.95)
+    high = qidx(data["mid"]["s"], 0.10)
+    low = qidx(data["mid"]["s"], 0.95)
 
     plt.rcParams.update({
         "font.family": "DejaVu Sans", "font.size": 10,
@@ -261,18 +265,18 @@ def main():
                 fontsize=7.2, frameon=True, framealpha=0.92,
                 borderpad=0.3, handlelength=1.5, columnspacing=0.8)
 
-    draw_projection(ax_c, data["hybrid_v2"], high,
-                    "C  Hybrid-v2: high-quality token\n"
-                    f"$s_P={data['hybrid_v2']['s'][high]:.3f}$")
-    draw_projection(ax_d, data["hybrid_v2"], low,
-                    "D  Hybrid-v2: low-quality token\n"
-                    f"$s_P={data['hybrid_v2']['s'][low]:.3f}$")
+    draw_projection(ax_c, data["mid"], high,
+                    "C  Mid: high-quality token\n"
+                    f"$s_P={data['mid']['s'][high]:.3f}$")
+    draw_projection(ax_d, data["mid"], low,
+                    "D  Mid: low-quality token\n"
+                    f"$s_P={data['mid']['s'][low]:.3f}$")
     ax_c.legend(frameon=False)
     ax_d.legend(frameon=False)
 
-    heat_panel(ax_e, data["hybrid_v2"], args.heat_frame, "s", "magma",
+    heat_panel(ax_e, data["mid"], args.heat_frame, "s", "magma",
                f"E  {args.heat_frame}: geometric badness $s_P$")
-    heat_panel(ax_f, data["hybrid_v2"], args.heat_frame, "w", "viridis",
+    heat_panel(ax_f, data["mid"], args.heat_frame, "w", "viridis",
                f"F  {args.heat_frame}: point fusion weight $w_P$")
 
     fig.suptitle("Quality-Aware gPoE Dynamic Modulation and Spatial Adaptation",
