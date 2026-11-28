@@ -75,8 +75,8 @@ class SharedVAE(nn.Module):
             # Mean-only encoder; variance is quality-derived.
             self.encoder = mlp(dim, latent, hidden)
             self.quality_head = mlp(dim, 1, hidden)
-            self.var_scale = nn.Parameter(torch.tensor(1.0))
-            self.var_bias = nn.Parameter(torch.tensor(-2.0))
+            self.var_scale = nn.Parameter(torch.tensor(2.5))
+            self.var_bias = nn.Parameter(torch.tensor(-2.2))
 
         self.rec_head = mlp(latent, dim, hidden)
 

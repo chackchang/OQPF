@@ -57,12 +57,12 @@ grad_clip: 1.0
 
 # loss weights ---------------------------------------------------------------
 w_seg: 2.0
-w_seg_shared: 0.5         # auxiliary CE+Dice on the shared decoder alone
+w_seg_shared: 1.0         # auxiliary CE+Dice on the shared decoder alone
 w_cal: 0.2                # shared-feature VAE reconstruction
 w_kl: 0.0003              # -40%: release the shared VAE bottleneck
 w_quality: 0.5
 w_priv: 0.0013            # +30%: stronger shared/private decorrelation
-w_align: 0.02
+w_align: 0.002
 
 # class imbalance (class ids: 0 bg, 1 bead, 2 depression, 3 spatter, 4 lack-of-fusion)
 # frame_0019 is now the validation frame and contains class 4, so all rare

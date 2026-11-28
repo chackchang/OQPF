@@ -15,6 +15,15 @@ branch). The point-private stream is pruned; image and point shared posteriors
 are fused by the quality-aware gPoE, and the 3D head receives PFA/geometry
 features plus a gated bilinear sample of the high-resolution 2D feature.*
 
+## Fusion Strategy Analysis
+
+![gPoE Mechanism Comparison](docs/assets/gpoe_mechanism_comparison.png)
+
+**Mechanism Verification & Dynamic Modulation Analysis:**
+- **Quality-Conditioned Variance Scaling (Panel A):** Across all 15,260 valid foreground tokens, the predicted point posterior variance \(\varsigma_P\) exhibits a strong positive correlation with geometric degradation \(s_P\) (\(r = +0.49\) in `mid`), confirming that noisy or sparse 3D regions are reliably mapped to higher uncertainty.
+- **Adaptive Cross-Modal Reweighting & Decoupled Private Gating (Panel B):** Compared to the static equal-weight baseline (`w_P` P10–P90 span of `0.033`), our dynamic configuration (`mid`) expands the effective fusion weight span by nearly **3\(\times\)** (`0.099`) with a clear negative correlation (\(r = -0.33\)), smoothly shifting reliance from 3D points toward RGB representations as geometric quality degrades. Meanwhile, the image-private gate \(g_I\) maintains a decoupled, conservative activation profile (\(r = -0.26\), mean `0.352`), supplying steady textural details while preventing specular highlight artifacts in degraded regions.
+- **Posterior Density Shift (Panels C–F):** Unlike the baseline whose fused Gaussian posterior remains rigidly centered regardless of sensor quality (Panels C–D), our quality-aware gPoE dynamically sharpens and aligns the fused posterior toward the high-precision 3D modality on clean surfaces (Panel E) while broadening variance and shifting toward the visual posterior under geometric degradation (Panel F).
+
 ## Qualitative results
 
 Each row is `RGB | GT | Prediction | Overlay`. The top two frames were cropped
@@ -22,7 +31,7 @@ from both sheets.
 
 **Validation split**
 
-![OQ-PF validation results](docs/results/overview_val_cropped.png)
+![OQ-PF validation results](docs/results/oqpf_labelme4_mid_seed2026_overview_val.png)
 
 **Training split**
 

@@ -154,14 +154,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--grad-clip", default=1.0, type=float)
     # loss weights
     p.add_argument("--w-seg", default=1.0, type=float)
-    p.add_argument("--w-seg-shared", default=0.5, type=float,
+    p.add_argument("--w-seg-shared", default=1.0, type=float,
                    help="auxiliary seg loss on the shared decoder (train only)")
     p.add_argument("--w-cal", default=1.0, type=float,
                    help="weight of the shared-feature VAE reconstruction")
     p.add_argument("--w-kl", default=0.01, type=float)
     p.add_argument("--w-quality", default=1.0, type=float)
     p.add_argument("--w-priv", default=1e-3, type=float)
-    p.add_argument("--w-align", default=0.02, type=float)
+    p.add_argument("--w-align", default=0.002, type=float)
     p.add_argument("--img-class-weights", nargs="+", type=float, default=None,
                    help="CE/Dice class weights for the image head")
     p.add_argument("--pt-class-weights", nargs="+", type=float, default=None,

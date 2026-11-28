@@ -54,7 +54,7 @@ class TokenOQPFFusionBlock(nn.Module):
         self.shared_pt = nn.Sequential(nn.Linear(d, d), nn.LayerNorm(d), nn.GELU())
         # The private stream has no KL constraint; dropout keeps it from
         # memorising train-only appearance/geometry.
-        self.priv_drop = nn.Dropout(p=0.15)
+        self.priv_drop = nn.Dropout(p=0.25)
 
         self.vae = SharedPrivateVAE(dim=d, latent=latent, hidden=vae_hidden)
 
@@ -63,6 +63,7 @@ class TokenOQPFFusionBlock(nn.Module):
         self.priv_gate_rgb = nn.Sequential(
             nn.Linear(latent + d, d // 2), nn.GELU(), nn.Linear(d // 2, d)
         )
+        nn.init.constant_(self.priv_gate_rgb[-1].bias, -1.0)
         r_rgb = local_radius if local_radius_rgb is None else local_radius_rgb
         r_pt = local_radius if local_radius_point is None else local_radius_point
         self.local_rgb = (
@@ -400,6 +401,7 @@ class TokenOQPFFusionBlock(nn.Module):
             "mu": mu,
             "Sigma": Sigma,
             "h": h,
+            "g_I": g_I,
             "rec_I": vae_out["rec_I"],
             "rec_P": vae_out["rec_P"],
             "s_hat": s_hat,
