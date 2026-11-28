@@ -33,9 +33,9 @@ from both sheets.
 
 ![OQ-PF validation results](docs/results/oqpf_labelme4_mid_seed2026_overview_val.png)
 
-**Training split**
+<!-- **Training split**
 
-![OQ-PF training results](docs/results/overview_train_cropped.png)
+![OQ-PF training results](docs/results/overview_train_cropped.png) -->
 
 ## Layout
 
