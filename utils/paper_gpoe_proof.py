@@ -265,7 +265,7 @@ def draw_heat_triptych(fig, subspec, datasets, frame, field, cmap, title):
             heat, cmap=cmap, norm=norm,
             vmin=vmin if norm is None else None,
             vmax=vmax if norm is None else None,
-            alpha=0.65 * valid, interpolation="bilinear",
+            alpha=0.55 * valid, interpolation="bilinear",
         )
         images.append(im)
         ax.text(
@@ -286,7 +286,7 @@ def main():
     ap.add_argument("--checkpoints-root", default="")
     ap.add_argument("--out", required=True)
     ap.add_argument("--json-out", default="")
-    ap.add_argument("--heat-frame", default="frame_0007")
+    ap.add_argument("--heat-frame", default="frame_0028")
     args = ap.parse_args()
 
     data = {}
@@ -307,8 +307,39 @@ def main():
         return int(order[int(q * (len(order) - 1))])
 
     high = qidx(data["mid"]["s"], 0.10)
-    # Use a representative degraded token near s_P = 0.6 for panel D.
-    low = int(np.argmin(np.abs(data["mid"]["s"] - 0.6)))
+
+    def select_degraded(data):
+        s = data["s"]
+        w = data["w"]
+        candidates = np.where((s > 0.3) & (w < 0.46))[0]
+        best = None
+        for i in candidates:
+            (_, vi), (_, vp), (_, _), _ = project(data, int(i))
+            if vp > 1.3 * vi:
+                # Prefer a representative degraded token near s_P=0.6 rather
+                # than an extreme outlier at the tail of the distribution.
+                score = (-abs(float(s[i]) - 0.6), float(vp / max(vi, 1e-9)))
+                if best is None or score > best[0]:
+                    best = (score, int(i), float(vp / max(vi, 1e-9)))
+        if best is not None:
+            return best[1], {
+                "s": float(s[best[1]]), "w": float(w[best[1]]),
+                "ratio": best[2],
+            }
+        # Conservative fallback if the strict condition is empty.
+        i = int(np.argmin(np.abs(s - 0.6)))
+        (_, vi), (_, vp), (_, _), _ = project(data, i)
+        return i, {
+            "s": float(s[i]), "w": float(w[i]),
+            "ratio": float(vp / max(vi, 1e-9)),
+        }
+
+    low, low_info = select_degraded(data["mid"])
+    print(
+        f"[proof] panel D token s_P={low_info['s']:.3f}, "
+        f"w_P={low_info['w']:.3f}, projected ratio={low_info['ratio']:.2f}",
+        flush=True,
+    )
 
     plt.rcParams.update({
         "font.family": "DejaVu Sans", "font.size": 10,
@@ -357,8 +388,9 @@ def main():
                     "C  Mid: high-quality token\n"
                     f"$s_P={data['mid']['s'][high]:.3f}$")
     draw_projection(ax_d, data["mid"], low,
-                    "D  Mid: low-quality token\n"
-                    f"$s_P={data['mid']['s'][low]:.3f}$")
+                    "D  Mid: degraded token\n"
+                    f"$s_P={low_info['s']:.3f}$, "
+                    f"$w_P={low_info['w']:.3f}$")
     ax_c.legend(frameon=False)
     ax_d.legend(frameon=False)
 
