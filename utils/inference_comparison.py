@@ -91,8 +91,8 @@ def main():
             BR.panel(rgb[crop], f"{frame}  RGB"),
             BR.panel(lut[gt[crop]], "GT"),
             BR.panel(pred_b, "Baseline prediction"),
-            BR.panel(pred_m, "Mid prediction"),
             BR.panel(pred_h, "Hybrid-v2 prediction"),
+            BR.panel(pred_m, "Mid prediction"),
             BR.panel(overlay, "Mid overlay"),
         ]
         gap = Image.new("RGB", (10, panels[0].height), "white")
