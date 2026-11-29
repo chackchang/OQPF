@@ -305,7 +305,8 @@ def draw_heat_triptych(fig, subspec, datasets, frame, field, cmap, title,
         heat_axes.append(ax)
     if not show_input:
         heat_axes[0].set_title(title, fontsize=10.5, pad=6)
-    fig.colorbar(images[-1], ax=heat_axes, fraction=0.025, pad=0.012)
+    align_axes = ([ax_in] + heat_axes) if show_input else heat_axes
+    fig.colorbar(images[-1], ax=align_axes, fraction=0.025, pad=0.012)
 
 
 def main():
