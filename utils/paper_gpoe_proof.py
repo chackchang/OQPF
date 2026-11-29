@@ -20,6 +20,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib import gridspec
+from matplotlib.colors import TwoSlopeNorm
 
 import train as T
 import model_utils as MU
@@ -214,13 +215,26 @@ def heat_arrays(data, frame, field):
         Image.open(Path(data["data_root"]) / data["split"] / frame / "rgb.png").convert("RGB")
     )
     rgb_crop = rgb[y0 * p:y1 * p, x0 * p:x1 * p]
-    heat = np.nan_to_num(grid[y0:y1, x0:x1], nan=0.0)
-    heat = np.asarray(
-        Image.fromarray(heat).resize(
+    raw = grid[y0:y1, x0:x1]
+    valid = ~np.isnan(raw)
+    fill = 0.5 if field == "w" else 0.0
+    heat = np.nan_to_num(raw, nan=fill)
+    return rgb_crop, heat, valid
+
+
+def gray_background(rgb_crop, valid):
+    """Desaturate and darken the RGB crop; mask outside ROI to dark gray."""
+    gray = np.asarray(
+        Image.fromarray(rgb_crop).convert("L"), dtype=np.float32
+    ) * 0.75
+    bg = np.repeat(gray[..., None], 3, axis=2)
+    valid_full = np.asarray(
+        Image.fromarray(valid.astype(np.uint8)).resize(
             (rgb_crop.shape[1], rgb_crop.shape[0]), Image.Resampling.NEAREST
         )
-    )
-    return rgb_crop, heat
+    ).astype(bool)
+    bg[~valid_full] = 42.0
+    return bg.astype(np.uint8)
 
 
 def draw_heat_triptych(fig, subspec, datasets, frame, field, cmap, title):
@@ -229,34 +243,28 @@ def draw_heat_triptych(fig, subspec, datasets, frame, field, cmap, title):
     loaded = []
     values = []
     for name, data in datasets:
-        rgb, heat = heat_arrays(data, frame, field)
-        loaded.append((name, rgb, heat))
+        rgb, heat, valid = heat_arrays(data, frame, field)
+        loaded.append((name, rgb, heat, valid))
         values.append(heat)
     if field == "w":
-        # Keep the diverging scale centered around the equal-weight point so
-        # low-weight regions stay pale blue and only high-weight regions turn
-        # strongly red.
-        vmin, vmax = 0.35, 0.65
+        # Classic symmetric diverging scale anchored at equal weighting.
+        norm = TwoSlopeNorm(vmin=0.42, vcenter=0.50, vmax=0.64)
     else:
         vmin = min(float(np.nanmin(v)) for v in values)
         vmax = max(float(np.nanmax(v)) for v in values)
-    span = max(vmax - vmin, 1e-8)
+        norm = None
 
     axes = []
     images = []
-    for j, (name, rgb, heat) in enumerate(loaded):
+    for j, (name, rgb, heat, valid) in enumerate(loaded):
         ax = fig.add_subplot(sub[j, 0])
-        ax.imshow(rgb)
-        if field == "w":
-            # Red/blue map: low fusion weights stay as a faded blue backdrop,
-            # while high weights are emphasized with stronger red opacity.
-            norm = np.clip((heat - vmin) / span, 0.0, 1.0)
-            alpha = 0.05 + 0.90 * norm ** 1.5
-            im = ax.imshow(
-                heat, cmap=cmap, vmin=vmin, vmax=vmax, alpha=alpha
-            )
-        else:
-            im = ax.imshow(heat, cmap=cmap, alpha=0.55)
+        ax.imshow(gray_background(rgb, valid))
+        im = ax.imshow(
+            heat, cmap=cmap, norm=norm,
+            vmin=vmin if norm is None else None,
+            vmax=vmax if norm is None else None,
+            alpha=0.65 * valid, interpolation="bilinear",
+        )
         images.append(im)
         ax.text(
             0.008, 0.96, name.replace("_", "-"), transform=ax.transAxes,
@@ -354,13 +362,13 @@ def main():
     draw_heat_triptych(
         fig, gs[1, 1],
         [(n, data[n]) for n in ("baseline", "mid", "hybrid_v2")],
-        args.heat_frame, "s", "magma",
+        args.heat_frame, "s", "RdYlBu_r",
         f"E  {args.heat_frame}: geometric badness $s_P$",
     )
     draw_heat_triptych(
         fig, gs[1, 2],
         [(n, data[n]) for n in ("baseline", "mid", "hybrid_v2")],
-        args.heat_frame, "w", "coolwarm",
+        args.heat_frame, "w", "RdBu_r",
         f"F  {args.heat_frame}: point fusion weight $w_P$",
     )
 
