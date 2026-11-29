@@ -226,15 +226,38 @@ def heat_arrays(data, frame, field):
 def draw_heat_triptych(fig, subspec, datasets, frame, field, cmap, title):
     """Three architecture heat maps vertically aligned with one colorbar."""
     sub = subspec.subgridspec(3, 1, hspace=0.08)
+    loaded = []
+    values = []
+    for name, data in datasets:
+        rgb, heat = heat_arrays(data, frame, field)
+        loaded.append((name, rgb, heat))
+        values.append(heat)
+    if field == "w":
+        # Keep the diverging scale centered around the equal-weight point so
+        # low-weight regions stay pale blue and only high-weight regions turn
+        # strongly red.
+        vmin, vmax = 0.35, 0.65
+    else:
+        vmin = min(float(np.nanmin(v)) for v in values)
+        vmax = max(float(np.nanmax(v)) for v in values)
+    span = max(vmax - vmin, 1e-8)
+
     axes = []
     images = []
-    values = []
-    for j, (name, data) in enumerate(datasets):
+    for j, (name, rgb, heat) in enumerate(loaded):
         ax = fig.add_subplot(sub[j, 0])
-        rgb, heat = heat_arrays(data, frame, field)
-        values.append(heat)
         ax.imshow(rgb)
-        images.append(ax.imshow(heat, cmap=cmap, alpha=0.55))
+        if field == "w":
+            # Red/blue map: low fusion weights stay as a faded blue backdrop,
+            # while high weights are emphasized with stronger red opacity.
+            norm = np.clip((heat - vmin) / span, 0.0, 1.0)
+            alpha = 0.05 + 0.90 * norm ** 1.5
+            im = ax.imshow(
+                heat, cmap=cmap, vmin=vmin, vmax=vmax, alpha=alpha
+            )
+        else:
+            im = ax.imshow(heat, cmap=cmap, alpha=0.55)
+        images.append(im)
         ax.text(
             0.008, 0.96, name.replace("_", "-"), transform=ax.transAxes,
             ha="left", va="top", fontsize=7.5, color="white",
@@ -242,10 +265,6 @@ def draw_heat_triptych(fig, subspec, datasets, frame, field, cmap, title):
         )
         ax.axis("off")
         axes.append(ax)
-    vmin = min(float(np.nanmin(v)) for v in values)
-    vmax = max(float(np.nanmax(v)) for v in values)
-    for im in images:
-        im.set_clim(vmin, vmax)
     axes[0].set_title(title, fontsize=10.5, pad=6)
     fig.colorbar(images[-1], ax=axes, fraction=0.025, pad=0.012)
 
@@ -341,7 +360,7 @@ def main():
     draw_heat_triptych(
         fig, gs[1, 2],
         [(n, data[n]) for n in ("baseline", "mid", "hybrid_v2")],
-        args.heat_frame, "w", "viridis",
+        args.heat_frame, "w", "coolwarm",
         f"F  {args.heat_frame}: point fusion weight $w_P$",
     )
 
