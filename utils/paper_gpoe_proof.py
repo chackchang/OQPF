@@ -223,23 +223,24 @@ def heat_arrays(data, frame, field):
 
 
 def gray_background(rgb_crop, valid):
-    """Desaturate and darken the RGB crop; mask outside ROI to dark gray."""
+    """Return a normalized grayscale base with a slightly dark context."""
     gray = np.asarray(
         Image.fromarray(rgb_crop).convert("L"), dtype=np.float32
-    ) * 0.75
-    bg = np.repeat(gray[..., None], 3, axis=2)
+    ) / 255.0 * 0.55
     valid_full = np.asarray(
         Image.fromarray(valid.astype(np.uint8)).resize(
             (rgb_crop.shape[1], rgb_crop.shape[0]), Image.Resampling.NEAREST
         )
     ).astype(bool)
-    bg[~valid_full] = 42.0
-    return bg.astype(np.uint8)
+    gray[~valid_full] *= 0.70
+    return gray
 
 
-def draw_heat_triptych(fig, subspec, datasets, frame, field, cmap, title):
+def draw_heat_triptych(fig, subspec, datasets, frame, field, cmap, title,
+                       show_input=False):
     """Three architecture heat maps vertically aligned with one colorbar."""
-    sub = subspec.subgridspec(3, 1, hspace=0.08)
+    nrows = 4 if show_input else 3
+    sub = subspec.subgridspec(nrows, 1, hspace=0.06)
     loaded = []
     values = []
     for name, data in datasets:
@@ -247,25 +248,52 @@ def draw_heat_triptych(fig, subspec, datasets, frame, field, cmap, title):
         loaded.append((name, rgb, heat, valid))
         values.append(heat)
     if field == "w":
-        # Classic symmetric diverging scale anchored at equal weighting.
         norm = TwoSlopeNorm(vmin=0.42, vcenter=0.50, vmax=0.64)
+        vmin = vmax = None
     else:
         vmin = min(float(np.nanmin(v)) for v in values)
         vmax = max(float(np.nanmax(v)) for v in values)
         norm = None
 
-    axes = []
+    heat_axes = []
     images = []
+    offset = 0
+    if show_input:
+        ax_in = fig.add_subplot(sub[0, 0])
+        ax_in.imshow(loaded[0][1])
+        ax_in.text(
+            0.008, 0.96, "Input RGB", transform=ax_in.transAxes,
+            ha="left", va="top", fontsize=7.5, color="white",
+            bbox=dict(facecolor="black", alpha=0.35, pad=1.5, edgecolor="none"),
+        )
+        ax_in.axis("off")
+        ax_in.set_title(title, fontsize=10.5, pad=6)
+        offset = 1
+
     for j, (name, rgb, heat, valid) in enumerate(loaded):
-        ax = fig.add_subplot(sub[j, 0])
-        # Keep the original RGB texture under the heat map so bead boundaries,
-        # reflections and sparse regions remain visible.
-        ax.imshow(rgb)
+        ax = fig.add_subplot(sub[j + offset, 0])
+        h, w = rgb.shape[:2]
+        heat_full = np.asarray(
+            Image.fromarray(heat).resize((w, h), Image.Resampling.BILINEAR)
+        )
+        valid_full = np.asarray(
+            Image.fromarray(valid.astype(np.uint8)).resize(
+                (w, h), Image.Resampling.NEAREST
+            )
+        ).astype(bool)
+        ax.imshow(
+            gray_background(rgb, valid), cmap="gray",
+            vmin=0.0, vmax=1.0, zorder=1,
+        )
+        alpha = np.where(valid_full, 0.85, 0.0)
         im = ax.imshow(
-            heat, cmap=cmap, norm=norm,
-            vmin=vmin if norm is None else None,
-            vmax=vmax if norm is None else None,
-            alpha=0.55 * valid, interpolation="bilinear",
+            heat_full, cmap=cmap, norm=norm, vmin=vmin, vmax=vmax,
+            alpha=alpha, interpolation="bilinear", zorder=2,
+        )
+        ax.contour(
+            valid_full.astype(np.float32), levels=[0.5],
+            colors=["white"], linewidths=0.8, linestyles="dashed",
+            alpha=0.95, zorder=3,
         )
         images.append(im)
         ax.text(
@@ -274,9 +302,10 @@ def draw_heat_triptych(fig, subspec, datasets, frame, field, cmap, title):
             bbox=dict(facecolor="black", alpha=0.35, pad=1.5, edgecolor="none"),
         )
         ax.axis("off")
-        axes.append(ax)
-    axes[0].set_title(title, fontsize=10.5, pad=6)
-    fig.colorbar(images[-1], ax=axes, fraction=0.025, pad=0.012)
+        heat_axes.append(ax)
+    if not show_input:
+        heat_axes[0].set_title(title, fontsize=10.5, pad=6)
+    fig.colorbar(images[-1], ax=heat_axes, fraction=0.025, pad=0.012)
 
 
 def main():
@@ -318,7 +347,7 @@ def main():
             if vp > 1.3 * vi:
                 # Prefer a representative degraded token near s_P=0.6 rather
                 # than an extreme outlier at the tail of the distribution.
-                score = (-abs(float(s[i]) - 0.6), float(vp / max(vi, 1e-9)))
+                score = (-abs(float(s[i]) - 0.572), float(vp / max(vi, 1e-9)))
                 if best is None or score > best[0]:
                     best = (score, int(i), float(vp / max(vi, 1e-9)))
         if best is not None:
@@ -399,6 +428,7 @@ def main():
         [(n, data[n]) for n in ("baseline", "mid", "hybrid_v2")],
         args.heat_frame, "s", "RdYlBu_r",
         f"E  {args.heat_frame}: geometric badness $s_P$",
+        show_input=True,
     )
     draw_heat_triptych(
         fig, gs[1, 2],
