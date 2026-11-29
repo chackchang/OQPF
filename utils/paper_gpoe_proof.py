@@ -248,7 +248,7 @@ def draw_heat_triptych(fig, subspec, datasets, frame, field, cmap, title):
         values.append(heat)
     if field == "w":
         # Classic symmetric diverging scale anchored at equal weighting.
-        norm = TwoSlopeNorm(vmin=0.46, vcenter=0.57, vmax=0.63)
+        norm = TwoSlopeNorm(vmin=0.42, vcenter=0.50, vmax=0.64)
     else:
         vmin = min(float(np.nanmin(v)) for v in values)
         vmax = max(float(np.nanmax(v)) for v in values)
@@ -258,7 +258,9 @@ def draw_heat_triptych(fig, subspec, datasets, frame, field, cmap, title):
     images = []
     for j, (name, rgb, heat, valid) in enumerate(loaded):
         ax = fig.add_subplot(sub[j, 0])
-        ax.imshow(gray_background(rgb, valid))
+        # Keep the original RGB texture under the heat map so bead boundaries,
+        # reflections and sparse regions remain visible.
+        ax.imshow(rgb)
         im = ax.imshow(
             heat, cmap=cmap, norm=norm,
             vmin=vmin if norm is None else None,
@@ -274,9 +276,7 @@ def draw_heat_triptych(fig, subspec, datasets, frame, field, cmap, title):
         ax.axis("off")
         axes.append(ax)
     axes[0].set_title(title, fontsize=10.5, pad=6)
-    cbar = fig.colorbar(images[-1], ax=axes, fraction=0.025, pad=0.012)
-    if field == "w":
-        cbar.set_label("relative to median", fontsize=8)
+    fig.colorbar(images[-1], ax=axes, fraction=0.025, pad=0.012)
 
 
 def main():
