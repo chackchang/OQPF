@@ -307,7 +307,8 @@ def main():
         return int(order[int(q * (len(order) - 1))])
 
     high = qidx(data["mid"]["s"], 0.10)
-    low = qidx(data["mid"]["s"], 0.95)
+    # Use a representative degraded token near s_P = 0.6 for panel D.
+    low = int(np.argmin(np.abs(data["mid"]["s"] - 0.6)))
 
     plt.rcParams.update({
         "font.family": "DejaVu Sans", "font.size": 10,
