@@ -159,6 +159,8 @@ def main() -> None:
 
     rgb = np.asarray(Image.open(sample_dir / "rgb.png").convert("RGB"))
     gt_path = sample_dir / "pt_label.png"
+    if not gt_path.is_file():
+        gt_path = sample_dir / "label.png"
     gt = (
         np.asarray(Image.open(gt_path).convert("L"))
         if gt_path.is_file() else np.zeros((h, w), dtype=np.uint8)

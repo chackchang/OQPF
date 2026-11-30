@@ -17,25 +17,24 @@ features plus a gated bilinear sample of the high-resolution 2D feature.*
 
 ## Qualitative results
 
-Each row is `RGB | GT | Prediction | Overlay`. The top two frames were cropped
-from both sheets.
+Each row is `RGB | GT | Prediction | Overlay`.
 
-**Validation split**
+**Validation split — image head (r5, suppress=0)**
 
-![OQ-PF validation results](docs/results/inference_comparison_baseline_mid_hybrid_v2.webp)
+![OQ-PF validation image head](docs/results/val_r5_img_head.webp)
 
-<!-- **Training split**
+**Validation split — point head projected to 2D (r5)**
 
-![OQ-PF training results](docs/results/overview_train_cropped.png) -->
+![OQ-PF validation point head](docs/results/val_r5_pt_head.webp)
 
 ## Fusion Strategy Analysis
 
-![Quality-Aware gPoE Dynamic Modulation and Spatial Adaptation](docs/assets/paper_gpoe_proof_mid.webp)
+![Quality-Aware gPoE Dynamic Modulation and Spatial Adaptation](docs/assets/paper_gpoe_proof_r5.webp)
 
 **Architecture Design & Dynamic Modulation Analysis:**
-- **Quality-Conditioned Variance Scaling (Panel A):** Across 15,260 valid foreground tokens, directly parameterizing the point posterior variance \(\varsigma_P\) via geometric degradation \(s_P\) (`mid`, \(r = +0.49\)) prevents the variance inflation observed when learning an unconstrained base variance (`hybrid_v2`, \(\varsigma_P \approx 0.75\)), ensuring reliable uncertainty calibration in sparse or noisy 3D regions.
-- **Adaptive Cross-Modal Reweighting & Decoupled Private Gating (Panel B):** Compared to the static equal-weight baseline (`w_P` P10–P90 span of `0.033`), our dynamic `mid` configuration expands the effective point-weight span by nearly **3\(\times\)** (`0.099`, \(r = -0.33\)), smoothly shifting reliance from 3D points toward RGB features as geometric quality degrades, while improving core defect segmentation (`core3` mIoU from `0.5477` to `0.5566`). Meanwhile, the image-private gate \(g_I\) maintains a conservative, decoupled activation (\(r = -0.26\), mean `0.352`), supplying surface texture without amplifying specular highlight artifacts.
-- **Full-Space Posterior Shift & Spatial Adaptation (Panels C–F):** Projected onto the 128-D bimodal disagreement axis, the fused Gaussian posterior sharpens and aligns with the high-precision 3D modality on clean surfaces (Panel C) while broadening its uncertainty bound under degradation (Panel D). Spatial heatmaps on `frame_0007` (Panels E–F) further confirm that `mid` dynamically lowers \(w_P\) along specular/sparse bead boundaries (high \(s_P\)), whereas `baseline` and `hybrid_v2` remain nearly uniform.
+- **Quality-Conditioned Variance Scaling (Panel A):** Across 9,898 validation foreground tokens, the r5 quality-aware point posterior couples its variance \(\varsigma_P\) to geometric degradation \(s_P\) (\(r = +0.78\), versus \(+0.62\) for the learned-variance baseline), preventing unconstrained variance inflation and keeping uncertainty calibrated in sparse or noisy 3D regions.
+- **Adaptive Cross-Modal Reweighting & Decoupled Private Gating (Panel B):** The quality-conditioned gPoE makes the point weight \(w_P\) strongly anti-correlated with \(s_P\) (\(r = -0.78\), versus \(-0.42\) for the static baseline), smoothly shifting reliance from 3D points toward RGB features as geometric quality degrades. The image-private gate \(g_I\) stays conservative and largely decoupled from \(s_P\) (\(r = -0.14\), versus \(+0.01\) for the baseline), supplying surface texture without amplifying specular highlight artifacts.
+- **Full-Space Posterior Shift & Spatial Adaptation (Panels C–F):** Projected onto the 128-D bimodal disagreement axis, the fused Gaussian posterior sharpens and aligns with the high-precision 3D modality on clean surfaces (Panel C) while broadening its uncertainty bound under degradation (Panel D). Spatial heatmaps on `frame_0028` (Panels E–F) further confirm that r5 dynamically lowers \(w_P\) along specular/sparse bead boundaries (high \(s_P\)), whereas the baseline remains nearly uniform.
 
 ## Layout
 

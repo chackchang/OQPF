@@ -50,8 +50,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--out-dir", required=True)
     p.add_argument("--patch-size", default=8, type=int,
                    help="native patch size; must be 8 for DINO ViT-B/8")
-    p.add_argument("--roi-dilate", default=2, type=int,
-                   help="dilate the annotation RoI by N patches for context")
+    p.add_argument("--roi-dilate", default=2.0, type=float,
+                   help="expand the annotation RoI by N patches; the "
+                        "fractional part (e.g. 0.5 = 4 px) is applied at "
+                        "pixel resolution.  Default 2.0 matches the "
+                        "context used when the best.pt checkpoints were "
+                        "trained")
     p.add_argument("--roi-class", default=1, type=int,
                    help="primary class id (bead) used to seed per-instance ROIs")
     p.add_argument("--classes", default=str(CLASSES_PATH),
@@ -206,7 +210,7 @@ def main() -> None:
         pt_token_valid=roi["pt_token_valid"],
         patch_size=np.int32(args.patch_size),
         grid=np.asarray([gy, gx], dtype=np.int32),
-        roi_dilate=np.int32(args.roi_dilate),
+        roi_dilate=np.float32(args.roi_dilate),
     )
     np.savez_compressed(
         out_dir / "rois.npz",
@@ -218,7 +222,7 @@ def main() -> None:
         pt_token_valid=rois["pt_token_valid"],
         patch_size=np.int32(args.patch_size),
         grid=np.asarray([gy, gx], dtype=np.int32),
-        roi_dilate=np.int32(args.roi_dilate),
+        roi_dilate=np.float32(args.roi_dilate),
         roi_class=np.int32(args.roi_class),
     )
 

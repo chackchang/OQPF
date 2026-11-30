@@ -19,10 +19,39 @@ import torch
 import torch.nn as nn
 
 from oqpf.pfa import PatchFeatureExtractor
+from oqpf.point_ops import _knn_indices
 from oqpf.pointnet2_utils import interpolating_points
 from oqpf.quality import observation_quality_from_points
 
 logger = logging.getLogger(__name__)
+
+
+def point_geometry(
+    xyz: torch.Tensor,
+    k_micro: int = 16,
+    k_macro: int = 128,
+) -> torch.Tensor:
+    """Per-point 10-d multi-scale geometry descriptor.
+
+    ``[xyz, xyz - mean(k=16 NN), xyz - mean(k=128 NN), z - q85(z)]``.  ``xyz``
+    is the adapter-normalised coordinate, so the two deltas are local shape
+    descriptors and the last channel is the point's height below the bead top.
+    """
+    n = xyz.shape[0]
+    if n == 0:
+        return xyz.new_zeros((0, 10))
+    k_macro = min(int(k_macro), n)
+    k_micro = min(int(k_micro), k_macro)
+    xyz_b = xyz.unsqueeze(0)                                  # [1,N,3]
+    idx = _knn_indices(xyz_b, xyz_b, k_macro)                 # [1,N,k_macro]
+    neigh = xyz_b.gather(
+        1, idx.reshape(1, -1, 1).expand(1, -1, 3)
+    ).reshape(1, n, k_macro, 3)
+    micro = neigh[:, :, :k_micro].mean(dim=2)[0]              # [N,3]
+    macro = neigh.mean(dim=2)[0]                              # [N,3]
+    top = torch.quantile(xyz[:, 2], 0.85)
+    depth = xyz[:, 2:3] - top                                 # [N,1]
+    return torch.cat([xyz, xyz - micro, xyz - macro, depth], dim=-1)
 
 
 class NativeAdapter(nn.Module):
@@ -74,6 +103,29 @@ class NativeAdapter(nn.Module):
             return centered / (2.0 * std)
         raise ValueError(f"unknown point_norm: {self.point_norm}")
 
+    @staticmethod
+    def _pool_tokens(
+        src: torch.Tensor,
+        tok: torch.Tensor,
+        counts: torch.Tensor,
+        n: int,
+    ) -> torch.Tensor:
+        """Mean + max pooling of per-point ``src [1,P,C]`` by ``tok``.
+
+        Returns ``[1,N,2C]``; tokens without points stay zero.
+        """
+        c = src.shape[-1]
+        agg_mean = src.new_zeros((1, n, c))
+        agg_mean.index_add_(1, tok, src)
+        agg_mean = agg_mean / counts.clamp_min(1.0).view(1, n, 1)
+        agg_max = src.new_zeros((1, n, c))
+        if src.shape[1]:
+            index = tok.view(1, -1, 1).expand(1, -1, c)
+            agg_max.scatter_reduce_(
+                1, index, src, reduce="amax", include_self=False
+            )
+        return torch.cat([agg_mean, agg_max], dim=-1)
+
     def forward(
         self,
         rgb_patches: torch.Tensor,
@@ -99,11 +151,13 @@ class NativeAdapter(nn.Module):
             )
 
         pt_tokens = rgb_tokens.new_zeros((b, n, 1152))
+        pt_geom_tokens = rgb_tokens.new_zeros((b, n, 20))
         token_has_point = torch.zeros((b, n), dtype=torch.bool, device=device)
         r_p = rgb_tokens.new_zeros((b, n, 3))
         s_p = rgb_tokens.new_zeros((b, n, 1))
         point_feat_list = []
         point_xyz_list = []
+        point_geom_list = []
         point_token_list = []
 
         hw = float(self.native_hw[0] * self.native_hw[1])
@@ -117,6 +171,18 @@ class NativeAdapter(nn.Module):
             uv = point_uv[i].to(device, dtype=torch.float64).reshape(-1, 2)
             npts = xyz_raw.shape[0]
             xyz = self._normalize_points(xyz_raw)
+            geom = point_geometry(xyz)                    # [P,10]
+            point_geom_list.append(geom.unsqueeze(0))     # [1,P,10]
+
+            counts = torch.bincount(tok, minlength=n).to(pt_tokens.dtype)
+            has_pt = counts > 0
+            token_has_point[i] = has_pt
+            has_pt_f = has_pt.view(1, n, 1).to(pt_tokens.dtype)
+            geom_pooled = self._pool_tokens(
+                geom.unsqueeze(0), tok, counts, n
+            )                                              # [1,N,20]
+            pt_geom_tokens[i] = geom_pooled[0] * has_pt_f[0]
+
             if npts < self.group_size:
                 logger.warning(
                     "sample %d has %d RoI points < group_size=%d; point branch "
@@ -147,24 +213,9 @@ class NativeAdapter(nn.Module):
             point_xyz_list.append(xyz_b.transpose(1, 2).contiguous())
             point_token_list.append(tok)
 
-            counts = torch.bincount(tok, minlength=n).to(pt_tokens.dtype)
-            has_pt = counts > 0
-            token_has_point[i] = has_pt
             src = per_point.transpose(1, 2)               # [1,P,1152]
-            agg_mean = rgb_tokens.new_zeros((1, n, 1152))
-            agg_mean.index_add_(1, tok, src)
-            agg_mean = agg_mean / counts.clamp_min(1.0).view(1, n, 1)
-
-            agg_max = rgb_tokens.new_zeros((1, n, 1152))
-            if npts:
-                index = tok.view(1, -1, 1).expand(1, -1, 1152)
-                agg_max.scatter_reduce_(
-                    1, index, src, reduce="amax", include_self=False
-                )
-            has_pt_f = has_pt.view(1, n, 1).to(agg_max.dtype)
-            agg_max = agg_max * has_pt_f
             pooled = self.pt_pool_proj(
-                torch.cat([agg_mean, agg_max], dim=-1)
+                self._pool_tokens(src, tok, counts, n)
             )
             pt_tokens[i] = pooled[0] * has_pt_f[0]
 
@@ -244,6 +295,7 @@ class NativeAdapter(nn.Module):
         return {
             "rgb_tokens": rgb_tokens,
             "pt_tokens": pt_tokens,
+            "pt_geom_tokens": pt_geom_tokens,
             "token_mask": token_mask,
             "patch_coords": patch_coords,
             "grid_size": self.grid_size,
@@ -254,6 +306,7 @@ class NativeAdapter(nn.Module):
             "s_P": s_p,
             "point_feat": point_feat_list,
             "point_xyz": point_xyz_list,
+            "point_geom": point_geom_list,
             "point_uv": point_uv,
             "point_token": point_token_list,
             "point_labels": point_labels,

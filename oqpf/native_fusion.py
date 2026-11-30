@@ -12,7 +12,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from oqpf.point_ops import PointFeaturePropagation, _knn_indices, mlp
+from oqpf.point_ops import PointFeaturePropagation, mlp
 from oqpf.local_mix import SparseLocalMix
 from oqpf.vae import SharedPrivateVAE
 
@@ -45,6 +45,13 @@ class TokenOQPFFusionBlock(nn.Module):
 
         self.rgb_proj = nn.Linear(rgb_dim, d)
         self.pt_proj = nn.Linear(pt_dim, d)
+        # Token-level mean+max pooled geometry: gives the shared-point stream
+        # and the gPoE a macro view of the bead depression before the local mix.
+        self.token_geom_proj = nn.Sequential(
+            nn.Linear(20, d),
+            nn.LayerNorm(d),
+            nn.GELU(),
+        )
 
         self.shared_rgb = nn.Sequential(nn.Linear(d, d), nn.LayerNorm(d), nn.GELU())
         # Private streams are LayerNorm-ed to the same scale as the shared
@@ -120,11 +127,10 @@ class TokenOQPFFusionBlock(nn.Module):
         self.pt_use_fused = bool(pt_use_fused)
         self.pt_point_norm = nn.LayerNorm(d)
         self.pt_fused_norm = nn.LayerNorm(d)
-        # Local geometry: [xyz, xyz - mean(k-NN xyz)] gives the point head
-        # direct access to local height/concavity instead of forcing it to
-        # recover those from the 1152-d PFA embedding.
+        # Multi-scale geometry descriptor from the adapter: [xyz, micro/macro
+        # local deltas, height below the bead top].
         self.pt_geom_proj = nn.Sequential(
-            nn.Linear(6, d),
+            nn.Linear(10, d),
             nn.LayerNorm(d),
             nn.GELU(),
         )
@@ -139,35 +145,6 @@ class TokenOQPFFusionBlock(nn.Module):
             nn.Linear(d, num_classes),
         )
 
-    @torch.no_grad()
-    def _local_geometry(
-        self, xyz: torch.Tensor, k: int = 16, chunk: int = 2048
-    ) -> torch.Tensor:
-        """Return ``[xyz, xyz - local_mean_xyz]`` for every point.
-
-        The k-NN query set is chunked so a 32k-point ROI never materialises an
-        ``[N, N]`` distance matrix.  Coordinates are already normalised by the
-        adapter, so the delta is a local shape descriptor rather than an
-        absolute world-space offset.
-        """
-        b, n, _ = xyz.shape
-        k = min(k, n)
-        if k <= 0:
-            return xyz
-        deltas = []
-        for start in range(0, n, chunk):
-            stop = min(start + chunk, n)
-            q = xyz[:, start:stop]
-            m = q.shape[1]
-            idx = _knn_indices(xyz, q, k)                  # [B,m,k]
-            idx_xyz = idx.unsqueeze(-1).expand(-1, -1, -1, 3)
-            neigh = xyz.gather(
-                1, idx_xyz.reshape(b, m * k, 3)
-            ).reshape(b, m, k, 3)
-            deltas.append(q - neigh.mean(dim=2))
-        delta = torch.cat(deltas, dim=1)
-        return torch.cat([xyz, delta], dim=-1)
-
     def forward(
         self,
         rgb_tokens: torch.Tensor,       # [B,N,768]
@@ -176,13 +153,16 @@ class TokenOQPFFusionBlock(nn.Module):
         token_mask: torch.Tensor,       # [B,N]
         token_has_point: torch.Tensor,  # [B,N]
         grid_size: tuple[int, int],
+        pt_geom_tokens: torch.Tensor | None = None,  # [B,N,20]
         quality: torch.Tensor | None = None,  # [B,N,1]
         point_feat: list | None = None,
         point_xyz: list | None = None,
+        point_geom: list | None = None,
         point_uv: list | None = None,
         point_token: list | None = None,
         point_valid: list | None = None,
         sample: bool = True,
+        fi_mode: str = "full",
     ) -> dict:
         b, n, _ = rgb_tokens.shape
         token_mask = token_mask.bool()
@@ -194,7 +174,10 @@ class TokenOQPFFusionBlock(nn.Module):
                 x_rgb, patch_coords, token_mask, grid_size
             )
 
-        x_pt = self.pt_proj(pt_tokens) * has_point.unsqueeze(-1).to(pt_tokens.dtype)
+        x_pt = self.pt_proj(pt_tokens)
+        if pt_geom_tokens is not None:
+            x_pt = x_pt + self.token_geom_proj(pt_geom_tokens)
+        x_pt = x_pt * has_point.unsqueeze(-1).to(pt_tokens.dtype)
         if self.local_pt is not None:
             x_pt, has_point_ctx = self.local_pt(
                 x_pt, patch_coords, token_mask, grid_size, own_valid=has_point
@@ -206,7 +189,10 @@ class TokenOQPFFusionBlock(nn.Module):
         P_I = self.priv_drop(self.private_rgb(x_rgb))
         S_P = self.shared_pt(x_pt)
 
-        vae_out = self.vae(S_I, S_P, x_pt)
+        vae_out = self.vae(
+            S_I, S_P, x_pt,
+            has_point=has_point, has_point_ctx=has_point_ctx,
+        )
         mu_I, Sigma_I = vae_out["mu_I"], vae_out["Sigma_I"]
         mu_P, varsigma_P = vae_out["mu_P"], vae_out["varsigma_P"]
         s_hat = vae_out["s_hat"]
@@ -246,7 +232,14 @@ class TokenOQPFFusionBlock(nn.Module):
 
         dec_I = self.dec_rgb(h)
         dec_P = self.dec_pt(h)
-        F_I = dec_I + g_I * P_I
+        if fi_mode == "shared":
+            F_I = dec_I
+        elif fi_mode == "private":
+            F_I = g_I * P_I
+        elif fi_mode == "full":
+            F_I = dec_I + g_I * P_I
+        else:
+            raise ValueError(f"fi_mode must be full/shared/private, got {fi_mode!r}")
         F_P = dec_P
 
         gy, gx = int(grid_size[0]), int(grid_size[1])
@@ -325,9 +318,11 @@ class TokenOQPFFusionBlock(nn.Module):
                 x_point = self.pt_point_norm(
                     self.pt_proj(pf.transpose(1, 2))
                 )                                              # [1,N,d]
-                if point_xyz is not None:
+                if point_geom is not None:
                     x_point = x_point + self.pt_geom_proj(
-                        self._local_geometry(point_xyz[i])
+                        point_geom[i].to(
+                            device=x_point.device, dtype=x_point.dtype
+                        )
                     )
                 tok = point_token[i].to(torch.long)
                 F_P_point = F_P[i].index_select(0, tok).unsqueeze(0)

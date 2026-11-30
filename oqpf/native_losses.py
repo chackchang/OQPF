@@ -103,10 +103,10 @@ class TokenOQPFLoss(nn.Module):
         w_seg: float = 1.0,
         w_seg_shared: float = 1.0,
         w_cal: float = 1.0,
-        w_kl: float = 0.006,
-        w_quality: float = 1.0,
+        w_kl: float = 0.0001,
+        w_quality: float = 2.0,
         w_priv: float = 1.3e-3,
-        w_align: float = 0.002,
+        w_align: float = 0.05,
         img_class_weights: list[float] | None = None,
         pt_class_weights: list[float] | None = None,
         pt_balance_ratio: float = 0.0,
@@ -281,10 +281,21 @@ class TokenOQPFLoss(nn.Module):
         ).sum(-1)
         loss_kl = _weighted_mean(kl_I, w_img) + _weighted_mean(kl_P, w_pt)
 
-        # The observed s_P is only defined where the token has its own points;
-        # locally mixed context is fine for cal/KL/priv but not for quality.
+        # Own-point tokens supervise s_hat against the observed s_P.  A token that
+        # has lost its own points but still has a point-cloud context is
+        # weakly supervised toward a high degradation target (1.2, weight 0.3)
+        # so the presence head learns to lower w_P at point-cloud hole edges.
+        has_own = w_pt_own.bool()
+        ctx_only = has_point_ctx.bool() & ~has_own
+        quality_target = torch.where(
+            ctx_only.unsqueeze(-1),
+            torch.full_like(out["s_P"], 1.2),
+            out["s_P"],
+        )
+        quality_weight = w_pt_own + 0.3 * ctx_only.float()
         loss_quality = _weighted_mean(
-            (out["s_hat"] - out["s_P"]).pow(2).squeeze(-1), w_pt_own
+            (out["s_hat"] - quality_target).pow(2).squeeze(-1),
+            quality_weight,
         )
 
         S_I = _select(out["S_I"], token_mask)
@@ -293,20 +304,11 @@ class TokenOQPFLoss(nn.Module):
 
         mu_I = _select(out["mu_I"], has_point_ctx)
         mu_P = _select(out["mu_P"], has_point_ctx)
-        sig_I = _select(out["Sigma_I"], has_point_ctx)
-        sig_P = _select(out["varsigma_P"], has_point_ctx)
         if mu_I.shape[0] > 1:
-            kl_ip = 0.5 * (
-                torch.log(sig_P / sig_I)
-                + (sig_I + (mu_I - mu_P).pow(2)) / sig_P
-                - 1.0
-            ).sum(-1).mean()
-            kl_pi = 0.5 * (
-                torch.log(sig_I / sig_P)
-                + (sig_P + (mu_I - mu_P).pow(2)) / sig_I
-                - 1.0
-            ).sum(-1).mean()
-            loss_align = kl_ip + kl_pi
+            # Align the latent means only.  The old symmetric KL also forced
+            # sigma_P == sigma_I, which pinned w_P near 0.5 and removed the
+            # quality-driven fusion signal.
+            loss_align = (mu_I - mu_P).pow(2).mean()
         else:
             loss_align = zero
 

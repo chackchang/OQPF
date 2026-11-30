@@ -53,6 +53,31 @@ def patch_grid_shape(height: int, width: int, patch_size: int = 8) -> tuple[int,
     return height // patch_size, width // patch_size
 
 
+def split_dilate(dilate: float, patch_size: int = 8) -> tuple[int, int]:
+    """Split a (possibly fractional) RoI dilation into patches and pixels.
+
+    ``dilate=2``   -> 2 whole patch rings, 0 extra pixels (legacy behaviour).
+    ``dilate=0.5`` -> 0 whole patch rings, 4 extra pixels of annotation
+    expansion, i.e. "half a patch outwards".
+    """
+    value = max(0.0, float(dilate))
+    rings = int(np.floor(value))
+    extra_px = int(round((value - rings) * patch_size))
+    return rings, extra_px
+
+
+def dilate_mask_pixels(mask: np.ndarray, px: int) -> np.ndarray:
+    """Binary dilation of a pixel mask by ``px`` pixels (ellipse kernel)."""
+    if px <= 0:
+        return mask.astype(bool)
+    import cv2
+
+    kernel = cv2.getStructuringElement(
+        cv2.MORPH_ELLIPSE, (2 * int(px) + 1, 2 * int(px) + 1)
+    )
+    return cv2.dilate(mask.astype(np.uint8), kernel).astype(bool)
+
+
 def dilate_patch_mask(mask: np.ndarray, radius: int) -> np.ndarray:
     """Binary dilation on a 2D bool patch mask with a (2r+1)^2 square."""
     if radius <= 0:
@@ -164,7 +189,7 @@ def build_roi(
     height: int,
     width: int,
     patch_size: int = 8,
-    dilate: int = 2,
+    dilate: float = 2.0,
 ) -> dict:
     """Build the union RoI and per-modality token masks.
 
@@ -180,10 +205,12 @@ def build_roi(
         roi_patch        [Gy,Gx] bool
     """
     gy, gx = patch_grid_shape(height, width, patch_size)
+    rings, extra_px = split_dilate(dilate, patch_size)
     if img_label is not None:
-        img_patch = patch_mask_from_pixels(
-            np.asarray(img_label) > 0, patch_size
-        )
+        fore = np.asarray(img_label) > 0
+        if extra_px > 0:
+            fore = dilate_mask_pixels(fore, extra_px)
+        img_patch = patch_mask_from_pixels(fore, patch_size)
     else:
         img_patch = np.zeros((gy, gx), dtype=bool)
 
@@ -191,7 +218,7 @@ def build_roi(
         uv, point_labels, height, width, patch_size
     )
     union = img_patch | pt_patch
-    roi = dilate_patch_mask(union, dilate)
+    roi = dilate_patch_mask(union, rings)
     coords = np.argwhere(roi).astype(np.int64)
     point_token = points_to_tokens(
         uv, point_labels, coords, height, width, patch_size
@@ -276,7 +303,7 @@ def build_instance_roi(
     height: int,
     width: int,
     patch_size: int = 8,
-    dilate: int = 2,
+    dilate: float = 2.0,
     primary_class: int = 1,
 ) -> dict:
     """Split the annotated region into per-bead ROI instances.
@@ -286,19 +313,26 @@ def build_instance_roi(
     * a defect component that touches no bead becomes its own ROI;
     * context patches are assigned to the nearest ROI, so every token has
       exactly one ``roi_id`` (no duplicated dilated regions).
+
+    ``dilate`` may be fractional: the whole-part becomes patch rings, the
+    fractional part becomes a pixel-level expansion of the annotation mask.
     """
     gy, gx = patch_grid_shape(height, width, patch_size)
-    img_patch = (
-        patch_mask_from_pixels(np.asarray(img_label) > 0, patch_size)
-        if img_label is not None else np.zeros((gy, gx), dtype=bool)
-    )
+    rings, extra_px = split_dilate(dilate, patch_size)
+    if img_label is not None:
+        fore = np.asarray(img_label) > 0
+        fore_primary = np.asarray(img_label) == int(primary_class)
+        if extra_px > 0:
+            fore = dilate_mask_pixels(fore, extra_px)
+            fore_primary = dilate_mask_pixels(fore_primary, extra_px)
+        img_patch = patch_mask_from_pixels(fore, patch_size)
+    else:
+        img_patch = np.zeros((gy, gx), dtype=bool)
     pt_patch = point_patch_mask(
         uv, point_labels, height, width, patch_size
     )
     if img_label is not None:
-        img_primary = patch_mask_from_pixels(
-            np.asarray(img_label) == int(primary_class), patch_size
-        )
+        img_primary = patch_mask_from_pixels(fore_primary, patch_size)
     else:
         img_primary = np.zeros((gy, gx), dtype=bool)
     pt_primary = point_patch_mask(
@@ -344,7 +378,7 @@ def build_instance_roi(
     q = deque()
     for y, x in np.argwhere(roi >= 0):
         q.append((int(y), int(x), int(roi[y, x])))
-    for _ in range(int(dilate)):
+    for _ in range(rings):
         for _ in range(len(q)):
             y, x, rid = q.popleft()
             for dy, dx in _NEIGHBOURS8:
