@@ -24,5 +24,6 @@
     2
   ],
   "calib": "calib.npz",
-  "calib_map": "calib_map.npy"
+  "calib_map": "calib_map.npy",
+  "pt_blend_weight": 0.0
 }

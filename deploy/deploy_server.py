@@ -776,7 +776,59 @@ class OQPFDeployEngine:
             point_valid=patches_out["point_valid"],
             sample=False,
         )
-        pred = out["img_logits"][0].argmax(0).cpu().numpy().astype(np.uint8)
+        probs = torch.softmax(out["img_logits"][0], dim=0)
+        pt_weight = float(self.config.get("pt_blend_weight", 0.0))
+        if (pt_weight > 0.0 and out.get("pt_logits")
+                and out["pt_logits"][0].shape[1] > 0):
+            import cv2
+
+            pt_probs = torch.softmax(
+                out["pt_logits"][0][0], dim=-1
+            ).cpu().numpy()                                  # [P,C]
+            uv_np = uv_t[0].cpu().numpy()                    # [P,2]
+            box = out["roi_boxes"][0].tolist()               # [y0,x0,bh,bw]
+            off_x = box[1] * self.patch_size
+            off_y = box[0] * self.patch_size
+            h_roi, w_roi = probs.shape[1], probs.shape[2]
+
+            pt_grid = np.zeros(
+                (probs.shape[0], h_roi, w_roi), dtype=np.float32
+            )
+            pt_cnt = np.zeros((h_roi, w_roi), dtype=np.float32)
+            px = np.clip(
+                np.round(uv_np[:, 0] - off_x).astype(np.int32),
+                0, w_roi - 1,
+            )
+            py = np.clip(
+                np.round(uv_np[:, 1] - off_y).astype(np.int32),
+                0, h_roi - 1,
+            )
+            for c_idx in range(probs.shape[0]):
+                np.add.at(pt_grid[c_idx], (py, px), pt_probs[:, c_idx])
+            np.add.at(pt_cnt, (py, px), 1.0)
+
+            if bool((pt_cnt > 0).any()):
+                cnt_blur = cv2.GaussianBlur(pt_cnt, (9, 9), 0)
+                valid_blur = cnt_blur > 1e-4
+                pt_t = torch.from_numpy(pt_grid).to(probs.device)
+                for c_idx in range(probs.shape[0]):
+                    ch_blur = cv2.GaussianBlur(pt_grid[c_idx], (9, 9), 0)
+                    norm_ch = np.where(
+                        valid_blur,
+                        ch_blur / np.maximum(cnt_blur, 1e-4),
+                        0.0,
+                    )
+                    pt_t[c_idx] = torch.from_numpy(norm_ch).to(
+                        probs.device
+                    )
+                vb_t = torch.from_numpy(valid_blur).to(probs.device)
+                probs = torch.where(
+                    vb_t.unsqueeze(0),
+                    (1.0 - pt_weight) * probs + pt_weight * pt_t,
+                    probs,
+                )
+
+        pred = probs.argmax(0).cpu().numpy().astype(np.uint8)
         box = out["roi_boxes"][0].cpu().numpy().astype(np.int64)
         return box, pred
 
