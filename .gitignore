@@ -18,6 +18,8 @@ checkpoints/
 save_checkpoints/
 pred_maps/
 results/
+runs/
+vis_yolo_test/
 # curated qualitative result sheets used by README
 !docs/results/
 !docs/results/*.webp

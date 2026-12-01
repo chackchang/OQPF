@@ -12,7 +12,7 @@
   "min_roi_tokens": 20,
   "roi_dilate": 2,
   "yolo_onnx_path": "checkpoints/yolo_bead_seg.onnx",
-  "yolo_conf_thresh": 0.25,
+  "yolo_conf_thresh": 0.29,
   "yolo_iou_thresh": 0.45,
   "yolo_imgsz": 1024,
   "debug_roi_mask_path": "",
@@ -20,7 +20,9 @@
   "max_points": 32768,
   "morph_kernel": 9,
   "morph_iterations": 1,
-  "morph_classes": [2],
-  "calib": "",
-  "calib_map": ""
+  "morph_classes": [
+    2
+  ],
+  "calib": "calib.npz",
+  "calib_map": "calib_map.npy"
 }

@@ -333,15 +333,27 @@ class YOLOSegDetector:
         masks = masks.reshape(-1, proto.shape[1], proto.shape[2])
 
         roi = np.zeros((h, w), dtype=np.uint8)
+        inst_id = 0
         for k in range(len(masks)):
             m = cv2.resize(
                 masks[k], (self.imgsz, self.imgsz),
                 interpolation=cv2.INTER_LINEAR,
             )
-            m = m[top:top + nh, left:left + nw]
+            x1, y1, x2, y2 = np.round(boxes[k]).astype(np.int32)
+            x1 = int(np.clip(x1, 0, self.imgsz))
+            y1 = int(np.clip(y1, 0, self.imgsz))
+            x2 = int(np.clip(x2, 0, self.imgsz))
+            y2 = int(np.clip(y2, 0, self.imgsz))
+            cropped = np.zeros_like(m)
+            if x2 > x1 and y2 > y1:
+                cropped[y1:y2, x1:x2] = m[y1:y2, x1:x2]
+            m = cropped[top:top + nh, left:left + nw]
             m = cv2.resize(m, (w, h), interpolation=cv2.INTER_NEAREST)
             pick = (m > 0.5) & (roi == 0)
-            roi[pick] = np.uint8(k + 1)
+            if int(pick.sum()) < 1000:
+                continue
+            inst_id += 1
+            roi[pick] = np.uint8(inst_id)
         return roi
 
 
@@ -625,6 +637,24 @@ class OQPFDeployEngine:
         return self.yolo.predict(rgb)
 
 
+    @staticmethod
+    def _point_mask_for(uv, mask, h, w):
+        """Points whose projected pixel falls inside ``mask``."""
+        uv = np.asarray(uv, dtype=np.float64)
+        u = uv[:, 0]
+        v = uv[:, 1]
+        valid = (
+            np.isfinite(u) & np.isfinite(v)
+            & (u >= 0) & (u < w) & (v >= 0) & (v < h)
+        )
+        xi = np.zeros(len(uv), dtype=np.int64)
+        yi = np.zeros(len(uv), dtype=np.int64)
+        xi[valid] = np.clip(np.floor(u[valid]).astype(np.int64), 0, w - 1)
+        yi[valid] = np.clip(np.floor(v[valid]).astype(np.int64), 0, h - 1)
+        out = np.zeros(len(uv), dtype=bool)
+        out[valid] = np.asarray(mask)[yi[valid], xi[valid]] > 0
+        return out.astype(np.uint8)
+
     def _roi_sets(self, roi_mask, uv, h, w, p):
         roi_mask = np.asarray(roi_mask)
         if roi_mask.shape != (h, w):
@@ -635,8 +665,9 @@ class OQPFDeployEngine:
             return []
 
         if self.roi_mode == "union":
+            union = (roi_mask > 0).astype(np.uint8)
             roi = build_roi(
-                (roi_mask > 0).astype(np.uint8), uv, None,
+                union, uv, self._point_mask_for(uv, union, h, w),
                 h, w, p, dilate=self.roi_dilate,
             )
             if len(roi["coords"]) == 0:
@@ -652,7 +683,8 @@ class OQPFDeployEngine:
                 continue
             inst = (roi_mask == rid).astype(np.uint8)
             roi = build_roi(
-                inst, uv, None, h, w, p, dilate=self.roi_dilate
+                inst, uv, self._point_mask_for(uv, inst, h, w),
+                h, w, p, dilate=self.roi_dilate,
             )
             if len(roi["coords"]) < self.min_roi_tokens:
                 continue
