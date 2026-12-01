@@ -138,7 +138,6 @@ def build_components_inference(args, device: torch.device,
         latent=args.latent,
         vae_hidden=args.vae_hidden,
         pt_knn=args.pt_knn,
-        use_gate=args.use_gate,
         patch_size=args.patch_size,
         local_radius=args.local_radius,
         local_radius_rgb=args.local_radius_rgb,
@@ -148,15 +147,19 @@ def build_components_inference(args, device: torch.device,
         local_apply_point=args.local_apply_point,
         local_scale_init=args.local_scale_init,
         pt_use_fused=args.pt_use_fused,
-        point_private=getattr(args, "point_private", False),
-        pt_to_img=getattr(args, "pt_to_img", False),
     ).to(device)
     return extractor, adapter, fusion
 
 
 def load_checkpoint_inference(path: Path, extractor, fusion, adapter):
     ckpt = _torch_load(path)
-    fusion.load_state_dict(ckpt["fusion"])
+    missing, unexpected = fusion.load_state_dict(ckpt["fusion"], strict=False)
+    if missing or unexpected:
+        raise RuntimeError(
+            f"fusion checkpoint mismatch: missing={len(missing)} "
+            f"unexpected={len(unexpected)}"
+        )
+    print("[deploy] fusion checkpoint: 0 missing / 0 unexpected", flush=True)
     if "point_backbone" in ckpt:
         extractor.backbone.xyz_backbone.load_state_dict(
             ckpt["point_backbone"], strict=False
@@ -361,7 +364,7 @@ class OQPFDeployEngine:
 
         ckpt_path = _resolve(
             self.app_dir, self.config.get("checkpoint"),
-            "checkpoints/oqpf_v8_nopointpriv_archive/seed2026/best.pt",
+            "checkpoints/oqpf_labelme6_seed2026_r5/best.pt",
         )
         if not ckpt_path.exists():
             raise FileNotFoundError(f"checkpoint not found: {ckpt_path}")
@@ -507,22 +510,106 @@ class OQPFDeployEngine:
             patches["rgb_tokens"], patches["pt_tokens"],
             patches["patch_coords"], patches["token_mask"],
             patches["token_has_point"], patches["grid_size"],
+            pt_geom_tokens=patches["pt_geom_tokens"],
             quality=patches["s_P"], point_feat=patches["point_feat"],
-            point_xyz=patches["point_xyz"], point_uv=patches["point_uv"],
+            point_xyz=patches["point_xyz"],
+            point_geom=patches["point_geom"],
+            point_uv=patches["point_uv"],
             point_token=patches["point_token"],
             point_valid=patches["point_valid"], sample=False,
         )
         if self.device.type == "cuda":
             torch.cuda.synchronize()
 
+    def _mask_from_npz(self, sample_dir: Path, h: int, w: int):
+        """Build an ROI mask from native ``rois.npz`` / ``roi.npz``."""
+        p = self.patch_size
+        rois_path = sample_dir / "rois.npz"
+        if rois_path.is_file():
+            z = np.load(rois_path)
+            coords = np.asarray(z["coords"], dtype=np.int64)
+            token_roi = np.asarray(z["token_roi"], dtype=np.int64)
+            mask = np.zeros((h, w), dtype=np.uint8)
+            # ``rois.npz`` numbers instances from 0; deploy masks reserve 0
+            # for background, so shift every ROI id by one.
+            for (y, x), rid in zip(coords, token_roi):
+                if rid >= 0:
+                    mask[y * p:(y + 1) * p, x * p:(x + 1) * p] = np.uint8(
+                        rid + 1
+                    )
+            n = int(len(np.unique(token_roi[token_roi >= 0])))
+            if n:
+                print(f"[deploy] ROI mask from rois.npz ({n} instances)",
+                      flush=True)
+                return mask
+        roi_path = sample_dir / "roi.npz"
+        if roi_path.is_file():
+            z = np.load(roi_path)
+            coords = np.asarray(z["coords"], dtype=np.int64)
+            mask = np.zeros((h, w), dtype=np.uint8)
+            for y, x in coords:
+                mask[y * p:(y + 1) * p, x * p:(x + 1) * p] = 1
+            print("[deploy] ROI mask from roi.npz (1 instance)", flush=True)
+            return mask
+        return None
+
     # ---------------------------- ROI helpers ---------------------------- #
     def _roi_mask_for(self, rgb, h, w, mask_path=None):
-        """YOLO-seg output, or a debug mask supplied out of band."""
+        """YOLO-seg output, or a debug mask (.png/.json) supplied out of band."""
         path = Path(mask_path) if mask_path else None
         if path is None and self.debug_roi_mask is not None:
             if self.debug_roi_mask.is_file():
                 path = self.debug_roi_mask
         if path is not None:
+            if path.suffix.lower() == ".json":
+                import cv2
+
+                data = json.loads(path.read_text(encoding="utf-8"))
+                shapes = [
+                    s for s in data.get("shapes", [])
+                    if s.get("shape_type", "polygon") == "polygon"
+                    and len(s.get("points", [])) >= 3
+                ]
+
+                def _label_id(shape):
+                    label = shape.get("label")
+                    if label is None:
+                        return None
+                    cid = self.class_cfg.map_labelme_name(label)
+                    if cid is not None:
+                        return cid
+                    text = str(label).strip().lower()
+                    for i in range(self.class_cfg.num_classes):
+                        if text == str(self.class_cfg.name_of(i)).strip().lower():
+                            return i
+                    return None
+
+                ids = [_label_id(s) for s in shapes]
+                has_defect = any(cid is not None and cid >= 2 for cid in ids)
+                if has_defect:
+                    keep = [s for s, cid in zip(shapes, ids) if cid == 1]
+                    if not keep:
+                        print("[deploy] WARN: LabelMe JSON has defect labels "
+                              "but no bead polygon; using all polygons",
+                              flush=True)
+                        keep = shapes
+                else:
+                    keep = shapes
+
+                jw, jh = data.get("imageWidth"), data.get("imageHeight")
+                sx = float(w) / float(jw) if jw else 1.0
+                sy = float(h) / float(jh) if jh else 1.0
+                mask = np.zeros((h, w), dtype=np.uint8)
+                for inst_id, shape in enumerate(keep, start=1):
+                    pts = np.asarray(shape["points"], dtype=np.float32)
+                    if sx != 1.0 or sy != 1.0:
+                        pts = pts * np.asarray([sx, sy], dtype=np.float32)
+                    pts = np.round(pts).astype(np.int32).reshape((-1, 1, 2))
+                    cv2.fillPoly(mask, [pts], color=int(inst_id))
+                print(f"[deploy] ROI mask from {path.name}: "
+                      f"{len(keep)} bead polygons", flush=True)
+                return mask
+
             mask = np.asarray(Image.open(path).convert("L"))
             if mask.shape != (h, w):
                 import cv2
@@ -536,6 +623,7 @@ class OQPFDeployEngine:
                 "set yolo_onnx_path or debug_roi_mask_path"
             )
         return self.yolo.predict(rgb)
+
 
     def _roi_sets(self, roi_mask, uv, h, w, p):
         roi_mask = np.asarray(roi_mask)
@@ -646,9 +734,11 @@ class OQPFDeployEngine:
             patches_out["rgb_tokens"], patches_out["pt_tokens"],
             patches_out["patch_coords"], patches_out["token_mask"],
             patches_out["token_has_point"], patches_out["grid_size"],
+            pt_geom_tokens=patches_out["pt_geom_tokens"],
             quality=patches_out["s_P"],
             point_feat=patches_out["point_feat"],
             point_xyz=patches_out["point_xyz"],
+            point_geom=patches_out["point_geom"],
             point_uv=patches_out["point_uv"],
             point_token=patches_out["point_token"],
             point_valid=patches_out["point_valid"],
@@ -761,7 +851,12 @@ class OQPFDeployEngine:
         mask_path = roi_mask_path or (
             str(local_mask) if local_mask.is_file() else None
         )
-        roi_mask = self._roi_mask_for(rgb, h, w, mask_path)
+        if mask_path is not None:
+            roi_mask = self._roi_mask_for(rgb, h, w, mask_path)
+        else:
+            roi_mask = self._mask_from_npz(sample_dir, h, w)
+            if roi_mask is None:
+                roi_mask = self._roi_mask_for(rgb, h, w, None)
         canvas, n_rois = self.infer_canvas(
             rgb, xyz, uv, roi_mask, h, w
         )
@@ -894,6 +989,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--sample-dir", default="",
                    help="run one sample and exit")
     p.add_argument("--out", default="", help="output PNG for --sample-dir")
+    p.add_argument("--roi-mask", default="",
+                   help="debug ROI mask (.png/.json) for --sample-dir")
     p.add_argument("--device", default="", help="auto / cuda / cpu")
     p.add_argument("--host", default="", help="override server host")
     p.add_argument("--port", default=0, type=int, help="override server port")
@@ -905,7 +1002,9 @@ def main() -> None:
     engine = OQPFDeployEngine(cli.config or None,
                               cli.device or None)
     if cli.sample_dir:
-        result = engine.predict_sample(cli.sample_dir, cli.out or None)
+        result = engine.predict_sample(
+            cli.sample_dir, cli.out or None, cli.roi_mask or None
+        )
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return
     engine.serve(cli.host or None, cli.port or None)

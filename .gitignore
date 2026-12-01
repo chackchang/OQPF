@@ -28,3 +28,10 @@ docs/**/*.png
 # generated architecture figures (paper_image.py output)
 oqpf_arch_b.pdf
 oqpf_arch_b.png
+
+# deploy build artifacts
+deploy/venv_win7/
+deploy/dist/
+deploy/build/
+deploy/*.spec
+deploy/smoke_test*.png

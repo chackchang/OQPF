@@ -47,7 +47,7 @@ build_win7_exe.bat
 
 ```text
 checkpoints\
-├── oqpf_v8_nopointpriv_archive\seed2026\best.pt
+├── oqpf_labelme6_seed2026_r5\best.pt
 ├── dino_vitbase8_pretrain.pth
 ├── pointmae_pretrain.pth
 └── yolo_bead_seg.onnx
@@ -57,7 +57,7 @@ checkpoints\
 
 ```json
 {
-  "checkpoint": "checkpoints/oqpf_v8_nopointpriv_archive/seed2026/best.pt",
+  "checkpoint": "checkpoints/oqpf_labelme6_seed2026_r5/best.pt",
   "classes": "classes.yaml",
   "rgb_ckpt": "checkpoints/dino_vitbase8_pretrain.pth",
   "point_ckpt": "checkpoints/pointmae_pretrain.pth",
@@ -69,7 +69,10 @@ checkpoints\
 }
 ```
 
-若暂时没有 YOLO 权重，可设置 `"debug_roi_mask_path": "roi_mask.png"` 做联调。
+若暂时没有 YOLO 权重，可设置 `"debug_roi_mask_path": "roi_mask.png"` 做联调；
+现在也支持直接传 LabelMe `.json`（`debug_roi_mask_path` 或接口的 `roi_mask_path`）：
+若 JSON 同时包含缺陷标签，只保留焊道多边形作为 ROI。原生样本目录中的
+`rois.npz` / `roi.npz` 也可作为无 YOLO 时的 ROI 回退。
 
 ## 4. 接口测试
 

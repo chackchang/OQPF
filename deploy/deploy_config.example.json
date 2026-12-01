@@ -1,5 +1,5 @@
 {
-  "checkpoint": "checkpoints/oqpf_v8_nopointpriv_archive/seed2026/best.pt",
+  "checkpoint": "checkpoints/oqpf_labelme6_seed2026_r5/best.pt",
   "classes": "classes.yaml",
   "rgb_ckpt": "checkpoints/dino_vitbase8_pretrain.pth",
   "point_ckpt": "checkpoints/pointmae_pretrain.pth",
