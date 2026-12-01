@@ -20,6 +20,10 @@ pred_maps/
 results/
 runs/
 vis_yolo_test/
+
+# scratch / one-off experiments (see CLAUDE.md)
+tmp/
+utils/scratch/
 # curated qualitative result sheets used by README
 !docs/results/
 !docs/results/*.webp

@@ -39,6 +39,7 @@ build_win7_exe.bat
 - 复制 `deploy_config.example.json` → `deploy_config.json`；
 - 复制 `..\configs\classes.yaml` → `classes.yaml`；
 - 创建 `checkpoints\`；
+- 删除 PyInstaller 自动收集的旧版 VC++ 运行库（`VCRUNTIME140.dll`、`vcruntime140_1.dll`、`msvcp140.dll`、`msvcp140_1.dll`、`concrt140.dll`），避免在 Win7 上优先于系统运行库导致 `c10.dll [WinError 127]`；
 - 生成 `启动推理接口服务.bat` 和英文名 `start_server.bat`。
 
 ## 3. 放入模型文件
@@ -120,10 +121,12 @@ curl -X POST http://127.0.0.1:8000/predict \
 ## 6. Win7 目标机运行库检查
 
 - **Windows 7 SP1 x64**，并安装 SHA-2 支持补丁（KB4474419 + KB4490628）。
-- **VC++ 2015-2022 Redistributable x64**（`vc_redist.x64.exe`），提供
-  `vcruntime140.dll` / `msvcp140.dll`。
-- **KB2533623**：Python 3.8 的 `os.add_dll_directory` 依赖该补丁。
-- 建议同时安装 **KB2999226**（Universal C Runtime），避免缺
+- **VC++ 2019 (vs/16) Redistributable x64：必须提前安装**（VS2019 的
+  `vc_redist.x64.exe`，或兼容的 2019 x64 运行库），提供 `vcruntime140.dll` /
+  `msvcp140.dll`。打包脚本已删除 dist 内 PyInstaller 收集的旧版 VC++ DLL，
+  运行时将使用系统安装的 2019 运行库；未安装会报 `c10.dll [WinError 127]`。
+- **KB2533623：必须安装**；Python 3.8 的 `os.add_dll_directory` 依赖该补丁。
+- **KB2999226（Universal C Runtime）：必须安装**，避免缺
   `api-ms-win-crt-*.dll`。
 - 若使用 CUDA 版：安装与 `torch 1.13.1+cu116` 匹配的 NVIDIA 驱动（≥ 516.x）。
 

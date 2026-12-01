@@ -60,11 +60,14 @@ Each row is `RGB | GT | Prediction | Overlay`.
 │   ├── build_aligned_sample.py
 │   ├── train.py           # native training / evaluation
 │   └── infer.py           # native per-ROI inference
-├── utils/                 # analysis, ablation and visualisation helpers
-│   ├── paper_stats.py / badcase_report.py
-│   ├── branch_ablation.py / modality_ablation.py
-│   ├── model_utils.py / split_vis_summary.py
-│   └── visualize_*.py
+├── utils/                 # daily visualisation tools + shared helpers
+│   ├── visualize_infer_output.py / visualize_point_pred.py / visualize_label.py
+│   ├── make_val_contact_sheet.py / split_vis_summary.py
+│   ├── paper_analysis/    # paper_gpoe_proof, visualize_distribution, gpoe_diagnostics,
+│   │                      # badcase_report, eval_point_detail, branch/modality ablation
+│   ├── legacy/            # gpoe_mechanism_plot, paper_stats, paper_image,
+│   │                      # aggregate_val_scorecard, visualize_instances
+│   └── model_utils.py / point_rgb_transpose.py
 ├── tests/cpu_shims/       # CPU stand-ins for pointnet2_ops / knn_cuda
 ├── configs/
 │   ├── oqpf.yaml          # all training / evaluation hyperparameters
