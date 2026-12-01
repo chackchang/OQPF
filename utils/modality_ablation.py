@@ -36,7 +36,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import train as T
-import contribution_analysis as CA
+import model_utils as MU
 import branch_ablation as BA
 from dataset.classes import DEFAULT_PATH as CLASSES_PATH, load_classes
 
@@ -117,7 +117,7 @@ def main():
     cli = ap.parse_args()
 
     cfg = load_classes(cli.classes)
-    args, _ = CA.build_args(SimpleNamespace(
+    args, _ = MU.build_args(SimpleNamespace(
         checkpoint=cli.checkpoint, data_root=cli.data_root,
         classes=cli.classes, device=cli.device,
     ))
@@ -126,7 +126,7 @@ def main():
         cli.device if torch.cuda.is_available() or cli.device == "cpu" else "cpu"
     )
     extractor, adapter, fusion, criterion, train_loader, val_loader = \
-        CA.build_model(args, device)
+        MU.build_model(args, device)
     extractor.eval(); adapter.eval(); fusion.eval()
 
     fusion.vae = VaePrecisionPatch(fusion.vae)

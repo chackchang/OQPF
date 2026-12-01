@@ -26,7 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import train as T
-import contribution_analysis as CA
+import model_utils as MU
 import badcase_report as BR
 from dataset.classes import DEFAULT_PATH as CLASSES_PATH, load_classes
 from dataset.native_dataset import build_native_dataset, collate_native
@@ -44,7 +44,7 @@ def main():
     cli = ap.parse_args()
 
     cfg = load_classes(cli.classes)
-    args, _ = CA.build_args(SimpleNamespace(
+    args, _ = MU.build_args(SimpleNamespace(
         checkpoint=cli.checkpoint, data_root=cli.data_root,
         classes=cli.classes, device=cli.device,
     ))
@@ -52,7 +52,7 @@ def main():
     device = torch.device(
         cli.device if torch.cuda.is_available() or cli.device == "cpu" else "cpu"
     )
-    extractor, adapter, fusion, criterion, _, _ = CA.build_model(args, device)
+    extractor, adapter, fusion, criterion, _, _ = MU.build_model(args, device)
 
     ds = build_native_dataset(
         cli.data_root, cli.split,

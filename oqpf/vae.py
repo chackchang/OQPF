@@ -67,6 +67,10 @@ class SharedVAE(nn.Module):
         self.variance = variance
         self.latent = latent
         self.hidden = hidden
+        # Analysis tools may evaluate an archived checkpoint with the exact
+        # variance formula it was trained with (softplus(a*s+b), no slope
+        # floor).  Training and normal inference keep the new formula.
+        self.legacy_variance = False
 
         if variance == "free":
             # Encoder output split into mu and log_sigma, as in the reference.
@@ -75,8 +79,21 @@ class SharedVAE(nn.Module):
             # Mean-only encoder; variance is quality-derived.
             self.encoder = mlp(dim, latent, hidden)
             self.quality_head = mlp(dim, 1, hidden)
-            self.var_scale = nn.Parameter(torch.tensor(1.0))
-            self.var_bias = nn.Parameter(torch.tensor(-2.0))
+            # Explicit point-presence indicator.  Without it a token with no
+            # own points has x_pt == 0 and collapses to a constant s_hat.
+            # The last layer is zero-initialised so archived checkpoints that
+            # predate this branch load and behave exactly as before.
+            self.presence_head = nn.Sequential(
+                nn.Linear(2, hidden),
+                nn.LeakyReLU(),
+                nn.Linear(hidden, 1),
+            )
+            nn.init.zeros_(self.presence_head[-1].weight)
+            nn.init.zeros_(self.presence_head[-1].bias)
+            # Slope lower bound: softplus(var_scale) + 2 >= 2, so the quality
+            # score cannot flatten the variance curve by shrinking the slope.
+            self.var_scale = nn.Parameter(torch.tensor(-2.0))
+            self.var_bias = nn.Parameter(torch.tensor(-1.5))
 
         self.rec_head = mlp(latent, dim, hidden)
 
@@ -84,10 +101,12 @@ class SharedVAE(nn.Module):
         self,
         shared: torch.Tensor,
         quality_feature: torch.Tensor | None = None,
+        quality_bias: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
         """Return ``(mu, sigma, s_hat)``.
 
-        ``s_hat`` is None for the free-variance modality.
+        ``s_hat`` is None for the free-variance modality.  ``quality_bias``
+        is an additive presence/statistics term mixed into the quality score.
         """
         if self.variance == "free":
             out = self.encoder(shared)
@@ -98,7 +117,15 @@ class SharedVAE(nn.Module):
             raise ValueError("quality-feature modality needs `quality_feature`")
         mu = self.encoder(shared)
         s_hat = self.quality_head(quality_feature)
-        sigma = F.softplus(self.var_scale * s_hat + self.var_bias)
+        if quality_bias is not None:
+            s_hat = s_hat + quality_bias
+        if self.legacy_variance:
+            sigma = F.softplus(self.var_scale * s_hat + self.var_bias)
+        else:
+            # slope >= 2.0: the quality score can widen the variance but never
+            # collapse the curve to a constant.
+            scale = F.softplus(self.var_scale) + 2.0
+            sigma = F.softplus(scale * s_hat + self.var_bias)
         return mu, sigma, s_hat
 
     def reconstruct(self, mu: torch.Tensor) -> torch.Tensor:
@@ -135,15 +162,25 @@ class SharedPrivateVAE(nn.Module):
         S_I: torch.Tensor,
         S_P: torch.Tensor,
         x_pt: torch.Tensor,
+        has_point: torch.Tensor | None = None,
+        has_point_ctx: torch.Tensor | None = None,
     ) -> dict[str, torch.Tensor]:
         """Encode both shared features and reconstruct them from their means.
 
         ``x_pt`` is the projected point feature used to predict the quality
-        score; the point variance is derived from it.
+        score; the point variance is derived from it.  ``has_point`` and
+        ``has_point_ctx`` give the quality head an explicit signal for empty
+        or context-only tokens (where ``x_pt`` is zero).
         """
+        quality_bias = None
+        if has_point is not None and has_point_ctx is not None:
+            presence = torch.stack(
+                [has_point.float(), has_point_ctx.float()], dim=-1
+            )
+            quality_bias = self.point.presence_head(presence)
         mu_I, Sigma_I, _ = self.image.encode(S_I)
         mu_P, varsigma_P, s_hat = self.point.encode(
-            S_P, quality_feature=x_pt
+            S_P, quality_feature=x_pt, quality_bias=quality_bias
         )
         return {
             "mu_I": mu_I,

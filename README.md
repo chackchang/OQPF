@@ -8,6 +8,34 @@ Point Feature Alignment (PFA) follow M3DM (Wang et al., CVPR 2023, MIT).
 M3DM's memory-bank decision layer and UFF are deliberately not part of this
 repository; OQ-PF replaces them with a single probabilistic patch-fusion block.
 
+![OQ-PF-B architecture](docs/assets/oqpf_b_architecture_v2.webp)
+
+*Architecture of the locked OQ-PF-B model (experiment B, `none-point-private`
+branch). The point-private stream is pruned; image and point shared posteriors
+are fused by the quality-aware gPoE, and the 3D head receives PFA/geometry
+features plus a gated bilinear sample of the high-resolution 2D feature.*
+
+## Qualitative results
+
+Each row is `RGB | GT | Prediction | Overlay`.
+
+**Validation split — image head (r5, suppress=0)**
+
+![OQ-PF validation image head](docs/results/val_r5_img_head.webp)
+
+**Validation split — point head projected to 2D (r5)**
+
+![OQ-PF validation point head](docs/results/val_r5_pt_head.webp)
+
+## Fusion Strategy Analysis
+
+![Quality-Aware gPoE Dynamic Modulation and Spatial Adaptation](docs/assets/paper_gpoe_proof_r5.webp)
+
+**Architecture Design & Dynamic Modulation Analysis:**
+- **Quality-Conditioned Variance Scaling (Panel A):** Across 9,898 validation foreground tokens, the r5 quality-aware point posterior couples its variance \(\varsigma_P\) to geometric degradation \(s_P\) (\(r = +0.78\), versus \(+0.62\) for the learned-variance baseline), preventing unconstrained variance inflation and keeping uncertainty calibrated in sparse or noisy 3D regions.
+- **Adaptive Cross-Modal Reweighting & Decoupled Private Gating (Panel B):** The quality-conditioned gPoE makes the point weight \(w_P\) strongly anti-correlated with \(s_P\) (\(r = -0.78\), versus \(-0.42\) for the static baseline), smoothly shifting reliance from 3D points toward RGB features as geometric quality degrades. The image-private gate \(g_I\) stays conservative and largely decoupled from \(s_P\) (\(r = -0.14\), versus \(+0.01\) for the baseline), supplying surface texture without amplifying specular highlight artifacts.
+- **Full-Space Posterior Shift & Spatial Adaptation (Panels C–F):** Projected onto the 128-D bimodal disagreement axis, the fused Gaussian posterior sharpens and aligns with the high-precision 3D modality on clean surfaces (Panel C) while broadening its uncertainty bound under degradation (Panel D). Spatial heatmaps on `frame_0028` (Panels E–F) further confirm that r5 dynamically lowers \(w_P\) along specular/sparse bead boundaries (high \(s_P\)), whereas the baseline remains nearly uniform.
+
 ## Layout
 
 ```
@@ -35,7 +63,7 @@ repository; OQ-PF replaces them with a single probabilistic patch-fusion block.
 ├── utils/                 # analysis, ablation and visualisation helpers
 │   ├── paper_stats.py / badcase_report.py
 │   ├── branch_ablation.py / modality_ablation.py
-│   ├── contribution_analysis.py / zero_pt_to_img.py
+│   ├── model_utils.py / split_vis_summary.py
 │   └── visualize_*.py
 ├── tests/cpu_shims/       # CPU stand-ins for pointnet2_ops / knn_cuda
 ├── configs/

@@ -101,18 +101,14 @@ class TokenOQPFLoss(nn.Module):
     def __init__(
         self,
         w_seg: float = 1.0,
-        w_seg_shared: float = 0.5,
+        w_seg_shared: float = 1.0,
         w_cal: float = 1.0,
-        w_kl: float = 0.006,
-        w_quality: float = 1.0,
+        w_kl: float = 0.0001,
+        w_quality: float = 2.0,
         w_priv: float = 1.3e-3,
-        w_align: float = 0.02,
+        w_align: float = 0.05,
         img_class_weights: list[float] | None = None,
         pt_class_weights: list[float] | None = None,
-        class_weights: list[float] | None = None,
-        defect_weight: float | None = None,
-        dice_weight: float = 1.0,
-        pt_dice_weight: float = 1.0,
         pt_balance_ratio: float = 0.0,
         pt_rare_classes: list[int] | None = None,
     ):
@@ -126,20 +122,6 @@ class TokenOQPFLoss(nn.Module):
         self.w_align = w_align
         self.img_class_weights = img_class_weights
         self.pt_class_weights = pt_class_weights
-        # ``class_weights`` (per class id) overrides the per-modality lists;
-        # the scalar ``defect_weight`` is the legacy shorthand and applies to
-        # every defect id (2..C-1), leaving bg/bead at 1.0.
-        self.class_weights = class_weights
-        self.defect_weight = defect_weight
-        self.dice_weight = float(dice_weight)
-        self.pt_dice_weight = float(pt_dice_weight)
-        if class_weights is not None:
-            print(f"[loss] class_weights={list(class_weights)} "
-                  f"(class ids 0..{len(class_weights) - 1}), "
-                  f"dice_weight={self.dice_weight}", flush=True)
-        elif defect_weight is not None:
-            print(f"[loss] defect_weight={defect_weight} applied to ids >= 2, "
-                  f"dice_weight={self.dice_weight}", flush=True)
         self.pt_balance_ratio = float(pt_balance_ratio)
         self.pt_rare_classes = list(
             pt_rare_classes if pt_rare_classes is not None else [2]
@@ -200,29 +182,13 @@ class TokenOQPFLoss(nn.Module):
     ) -> dict[str, torch.Tensor]:
         zero = out["S_I"].sum() * 0.0
         c = out["img_logits"].shape[1]
-        if self.class_weights is not None:
-            w_img_cls = self._class_weights(
-                self.class_weights, out["img_logits"].device,
-                out["img_logits"].dtype, c,
-            )
-            w_pt_cls = self._class_weights(
-                self.class_weights, out["S_I"].device, out["S_I"].dtype, c,
-            )
-        elif self.defect_weight is not None:
-            w_img_cls = torch.ones(
-                c, device=out["img_logits"].device,
-                dtype=out["img_logits"].dtype,
-            )
-            w_img_cls[2:] = float(self.defect_weight)
-            w_pt_cls = w_img_cls.to(out["S_I"].device, out["S_I"].dtype)
-        else:
-            w_img_cls = self._class_weights(
-                self.img_class_weights, out["img_logits"].device,
-                out["img_logits"].dtype, c,
-            )
-            w_pt_cls = self._class_weights(
-                self.pt_class_weights, out["S_I"].device, out["S_I"].dtype, c,
-            )
+        w_img_cls = self._class_weights(
+            self.img_class_weights, out["img_logits"].device,
+            out["img_logits"].dtype, c,
+        )
+        w_pt_cls = self._class_weights(
+            self.pt_class_weights, out["S_I"].device, out["S_I"].dtype, c,
+        )
 
         if point_valid is None:
             point_valid = [
@@ -279,14 +245,7 @@ class TokenOQPFLoss(nn.Module):
 
         img_ce, img_dice = image_seg_terms(out["img_logits"])
         pt_ce, pt_dice = point_seg_terms(out["pt_logits"])
-        # C2-a: keep the CE term at its original scale and only amplify Dice,
-        # so changing dice_weight does not shrink the total segmentation
-        # gradient (the /(1+w) form did).
-        loss_seg = (
-            0.5 * (img_ce + pt_ce)
-            + 0.5 * (self.dice_weight * img_dice
-                     + self.pt_dice_weight * pt_dice)
-        )
+        loss_seg = 0.5 * (img_ce + pt_ce) + 0.5 * (img_dice + pt_dice)
 
         # Auxiliary loss on the shared decoder alone (training only).
         loss_seg_shared = zero
@@ -297,8 +256,7 @@ class TokenOQPFLoss(nn.Module):
             )
             loss_seg_shared = (
                 0.5 * (s_img_ce + s_pt_ce)
-                + 0.5 * (self.dice_weight * s_img_dice
-                         + self.pt_dice_weight * s_pt_dice)
+                + 0.5 * (s_img_dice + s_pt_dice)
             )
 
         w_img = token_mask.float()
@@ -323,34 +281,34 @@ class TokenOQPFLoss(nn.Module):
         ).sum(-1)
         loss_kl = _weighted_mean(kl_I, w_img) + _weighted_mean(kl_P, w_pt)
 
-        # The observed s_P is only defined where the token has its own points;
-        # locally mixed context is fine for cal/KL/priv but not for quality.
+        # Own-point tokens supervise s_hat against the observed s_P.  A token that
+        # has lost its own points but still has a point-cloud context is
+        # weakly supervised toward a high degradation target (1.2, weight 0.3)
+        # so the presence head learns to lower w_P at point-cloud hole edges.
+        has_own = w_pt_own.bool()
+        ctx_only = has_point_ctx.bool() & ~has_own
+        quality_target = torch.where(
+            ctx_only.unsqueeze(-1),
+            torch.full_like(out["s_P"], 1.2),
+            out["s_P"],
+        )
+        quality_weight = w_pt_own + 0.3 * ctx_only.float()
         loss_quality = _weighted_mean(
-            (out["s_hat"] - out["s_P"]).pow(2).squeeze(-1), w_pt_own
+            (out["s_hat"] - quality_target).pow(2).squeeze(-1),
+            quality_weight,
         )
 
         S_I = _select(out["S_I"], token_mask)
         P_I = _select(out["P_I"], token_mask)
-        S_P = _select(out["S_P"], has_point_ctx)
-        P_P = _select(out["P_P"], has_point_ctx)
-        loss_priv = _decor(S_I, P_I) + _decor(S_P, P_P)
+        loss_priv = _decor(S_I, P_I)
 
         mu_I = _select(out["mu_I"], has_point_ctx)
         mu_P = _select(out["mu_P"], has_point_ctx)
-        sig_I = _select(out["Sigma_I"], has_point_ctx)
-        sig_P = _select(out["varsigma_P"], has_point_ctx)
         if mu_I.shape[0] > 1:
-            kl_ip = 0.5 * (
-                torch.log(sig_P / sig_I)
-                + (sig_I + (mu_I - mu_P).pow(2)) / sig_P
-                - 1.0
-            ).sum(-1).mean()
-            kl_pi = 0.5 * (
-                torch.log(sig_I / sig_P)
-                + (sig_P + (mu_I - mu_P).pow(2)) / sig_I
-                - 1.0
-            ).sum(-1).mean()
-            loss_align = kl_ip + kl_pi
+            # Align the latent means only.  The old symmetric KL also forced
+            # sigma_P == sigma_I, which pinned w_P near 0.5 and removed the
+            # quality-driven fusion signal.
+            loss_align = (mu_I - mu_P).pow(2).mean()
         else:
             loss_align = zero
 

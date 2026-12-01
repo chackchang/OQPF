@@ -31,19 +31,19 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import train as T
-import contribution_analysis as CA
+import model_utils as MU
 import branch_ablation as BA
 from dataset.classes import DEFAULT_PATH as CLASSES_PATH, load_classes
 
 
 def evaluate_ckpt(path, data_root, classes, device):
-    args, _ = CA.build_args(SimpleNamespace(
+    args, _ = MU.build_args(SimpleNamespace(
         checkpoint=str(path), data_root=str(data_root), classes=str(classes),
         device=str(device),
     ))
     args.limit_batches = 0
     extractor, adapter, fusion, criterion, train_loader, val_loader = \
-        CA.build_model(args, device)
+        MU.build_model(args, device)
     canvases, cm_pt = BA.collect_canvases(
         args, device, extractor, adapter, fusion, val_loader
     )

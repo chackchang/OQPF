@@ -85,7 +85,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="add gamma_pt * F_P to the point head (default)")
     p.add_argument("--no-pt-use-fused", dest="pt_use_fused",
                    action="store_false",
-                   help="diagnostic: point head uses x_point + P_P only")
+                   help="diagnostic: remove the gamma*LN(F_P) residual")
     p.add_argument("--pt-balance-ratio", default=1.0, type=float,
                    help="common:rare point sampling ratio; 0 disables")
     p.add_argument("--pt-rare-classes", nargs="+", type=int, default=[2],
@@ -146,22 +146,6 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--vae-hidden", default=128, type=int)
     p.add_argument("--pt-knn", default=8, type=int,
                    help="neighbours for the point kNN feature aggregation")
-    p.add_argument("--use-gate", action="store_true",
-                   help="enable the learned gPoE gate (paper ablation; default off)")
-    # Explicit --x/--no-x pairs keep Python 3.8 compatibility (argparse's
-    # BooleanOptionalAction only exists from Python 3.9).
-    p.add_argument("--point-private", dest="point_private",
-                   action="store_true", default=False,
-                   help="keep the point-private stream")
-    p.add_argument("--no-point-private", dest="point_private",
-                   action="store_false",
-                   help="prune the point-private stream (locked model B)")
-    p.add_argument("--pt-to-img", dest="pt_to_img",
-                   action="store_true", default=False,
-                   help="3D point -> high-res image feedback (experiment E2)")
-    p.add_argument("--no-pt-to-img", dest="pt_to_img",
-                   action="store_false",
-                   help="disable the 3D -> 2D feedback")
     # optimisation
     p.add_argument("--epochs", default=100, type=int)
     p.add_argument("--lr", default=1e-3, type=float)
@@ -170,27 +154,18 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--grad-clip", default=1.0, type=float)
     # loss weights
     p.add_argument("--w-seg", default=1.0, type=float)
-    p.add_argument("--w-seg-shared", default=0.5, type=float,
+    p.add_argument("--w-seg-shared", default=1.0, type=float,
                    help="auxiliary seg loss on the shared decoder (train only)")
     p.add_argument("--w-cal", default=1.0, type=float,
                    help="weight of the shared-feature VAE reconstruction")
     p.add_argument("--w-kl", default=0.01, type=float)
     p.add_argument("--w-quality", default=1.0, type=float)
     p.add_argument("--w-priv", default=1e-3, type=float)
-    p.add_argument("--w-align", default=0.02, type=float)
+    p.add_argument("--w-align", default=0.002, type=float)
     p.add_argument("--img-class-weights", nargs="+", type=float, default=None,
                    help="CE/Dice class weights for the image head")
     p.add_argument("--pt-class-weights", nargs="+", type=float, default=None,
                    help="CE/Dice class weights for the point head")
-    p.add_argument("--class-weights", nargs="+", type=float, default=None,
-                   help="per-class CE weights shared by both heads "
-                        "(overrides --img/--pt-class-weights)")
-    p.add_argument("--defect-weight", default=None, type=float,
-                   help="legacy scalar weight for defect ids >= 2")
-    p.add_argument("--dice-weight", default=1.0, type=float,
-                   help="image Dice multiplier inside L_seg")
-    p.add_argument("--pt-dice-weight", default=1.0, type=float,
-                   help="point Dice multiplier inside L_seg (C2-b)")
     # runtime
     p.add_argument("--device", default="cuda", type=str)
     p.add_argument("--seed", default=0, type=int)
@@ -318,7 +293,19 @@ def load_checkpoint(
     path: str, extractor, fusion, adapter=None, optimizer=None
 ):
     ckpt = torch.load(path, map_location="cpu")
-    fusion.load_state_dict(ckpt["fusion"])
+    # Older B checkpoints still carry the removed gPoE gate parameters.
+    # Keep them out of the strict load and report what was ignored.
+    state = ckpt["fusion"]
+    model_keys = set(fusion.state_dict().keys())
+    filtered = {k: v for k, v in state.items() if k in model_keys}
+    dropped = sorted(set(state) - model_keys)
+    missing, unexpected = fusion.load_state_dict(filtered, strict=False)
+    if dropped:
+        print(f"[resume] fusion: ignored {len(dropped)} removed-branch keys "
+              f"({', '.join(dropped[:4])}{'...' if len(dropped) > 4 else ''})")
+    if missing or unexpected:
+        print(f"[resume] fusion: missing={len(missing)} "
+              f"unexpected={len(unexpected)}")
     if "point_backbone" in ckpt:
         missing, unexpected = extractor.backbone.xyz_backbone.load_state_dict(
             ckpt["point_backbone"], strict=False
@@ -426,7 +413,6 @@ def build_components_native(args, device, meta):
         latent=args.latent,
         vae_hidden=args.vae_hidden,
         pt_knn=args.pt_knn,
-        use_gate=args.use_gate,
         patch_size=args.patch_size,
         local_radius=args.local_radius,
         local_radius_rgb=args.local_radius_rgb,
@@ -436,8 +422,6 @@ def build_components_native(args, device, meta):
         local_apply_point=args.local_apply_point,
         local_scale_init=args.local_scale_init,
         pt_use_fused=args.pt_use_fused,
-        point_private=getattr(args, "point_private", True),
-        pt_to_img=getattr(args, "pt_to_img", False),
     ).to(device)
     criterion = TokenOQPFLoss(
         w_seg=args.w_seg,
@@ -449,10 +433,6 @@ def build_components_native(args, device, meta):
         w_align=args.w_align,
         img_class_weights=args.img_class_weights,
         pt_class_weights=args.pt_class_weights,
-        class_weights=getattr(args, "class_weights", None),
-        defect_weight=getattr(args, "defect_weight", None),
-        dice_weight=getattr(args, "dice_weight", 1.0),
-        pt_dice_weight=getattr(args, "pt_dice_weight", 1.0),
         pt_balance_ratio=args.pt_balance_ratio,
         pt_rare_classes=args.pt_rare_classes,
     )
@@ -497,9 +477,11 @@ def run_forward_native(
         patches["token_mask"],
         patches["token_has_point"],
         patches["grid_size"],
+        pt_geom_tokens=patches["pt_geom_tokens"],
         quality=patches["s_P"],
         point_feat=patches["point_feat"],
         point_xyz=patches["point_xyz"],
+        point_geom=patches["point_geom"],
         point_uv=patches["point_uv"],
         point_token=patches["point_token"],
         point_valid=patches["point_valid"],
@@ -563,8 +545,7 @@ def train_native_epoch(
 
         for key, value in losses.items():
             running[key] += float(value.detach())
-        for key in ("priv_gate_I", "priv_gate_P",
-                    "priv_norm_I", "priv_norm_P"):
+        for key in ("priv_gate_I", "priv_norm_I"):
             running[key] += float(out[key])
         steps += 1
         if args.log_every and step % args.log_every == 0:
@@ -611,8 +592,7 @@ def evaluate_native(
         )
         for key, value in losses.items():
             running[key] += float(value.detach())
-        for key in ("priv_gate_I", "priv_gate_P",
-                    "priv_norm_I", "priv_norm_P"):
+        for key in ("priv_gate_I", "priv_norm_I"):
             running[key] += float(out[key])
         steps += 1
 

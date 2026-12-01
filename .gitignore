@@ -18,6 +18,12 @@ checkpoints/
 save_checkpoints/
 pred_maps/
 results/
+# curated qualitative result sheets used by README
+!docs/results/
+!docs/results/*.webp
+
+# README figures are webp; keep raw PNG sources out of the repo
+docs/**/*.png
 
 # generated architecture figures (paper_image.py output)
 oqpf_arch_b.pdf

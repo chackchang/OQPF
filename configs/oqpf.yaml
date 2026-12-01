@@ -14,9 +14,7 @@ roi_mode: per_instance    # one item per bead; "union" keeps the old behavior
 roi_class: 1              # primary class id used to seed bead instances
 point_include_background: true  # include ROI class-0 points in point CE/Dice
 point_norm: axis          # preserve local z instead of isotropic unit-sphere scale
-pt_use_fused: true        # full fusion: x_point + P_P + gamma * LN(F_P)
-point_private: false      # locked main model (experiment B: no point-private)
-pt_to_img: false          # true = experiment E2 (3D -> 2D high-res feedback)
+pt_use_fused: true        # point head residual: gamma * LN(F_P)
 pt_balance_ratio: 2.0     # point common:rare = 2:1
 pt_rare_classes: [2, 3, 4]  # depression, spatter, lack-of-fusion
 classes: configs/classes.yaml  # class names/ids/colors; num_classes derives from it
@@ -39,7 +37,6 @@ d: 256
 latent: 128
 vae_hidden: 128
 pt_knn: 8                 # neighbours for point feature aggregation
-use_gate: false           # paper ablation; default alpha=1 precision weighting
 
 # native token local context (after rgb_proj/pt_proj, before decomposition) ---
 local_radius: 1           # fallback if the per-modality radius is unset
@@ -60,20 +57,17 @@ grad_clip: 1.0
 
 # loss weights ---------------------------------------------------------------
 w_seg: 2.0
-w_seg_shared: 0.5         # auxiliary CE+Dice on the shared decoder alone
+w_seg_shared: 1.0         # auxiliary CE+Dice on the shared decoder alone
 w_cal: 0.2                # shared-feature VAE reconstruction
-w_kl: 0.0003              # -40%: release the shared VAE bottleneck
-w_quality: 0.5
+w_kl: 0.0001              # weak KL: do not pin Sigma_I / sigma_P near 1
+w_quality: 2.0            # fit s_hat to the observed point quality (own +
+                          # weak 1.2 target on context-only tokens)
 w_priv: 0.0013            # +30%: stronger shared/private decorrelation
-w_align: 0.02
+w_align: 0.05             # latent-mean alignment only (no sigma matching)
 
 # class imbalance (class ids: 0 bg, 1 bead, 2 depression, 3 spatter, 4 lack-of-fusion)
 # frame_0019 is now the validation frame and contains class 4, so all rare
 # classes participate in CE/Dice and in the balanced point sampling.
-# C2-b was discarded (hurt spatter); B's loss configuration is restored.
-# class_weights: [1.0, 1.0, 2.5, 4.0, 3.0]
-dice_weight: 1.0          # image Dice multiplier
-pt_dice_weight: 1.0       # point Dice multiplier
 img_class_weights: [0.5, 1.0, 4.0, 8.0, 6.0]
 pt_class_weights:  [1.0, 1.0, 3.0, 4.0, 4.0]
 
