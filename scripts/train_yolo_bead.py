@@ -1,23 +1,30 @@
 """Convert LabelMe bead polygons to YOLO-seg and train/export a bead model.
 
-The five ``data/yolo_train_data/<group>/`` folders each contain one native
-image and one LabelMe JSON; every ``"label": "1"`` polygon is a bead instance.
-The converter writes normalized YOLO-seg ``.txt`` labels (class 0 = bead),
-copies the images into ``datasets/yolo_bead_seg`` and writes ``data.yaml``.
+The source tree is scanned recursively. Every directory containing a LabelMe
+JSON and its matching image becomes one record; duplicate images (for example
+a frame repeated in a block-level 标注 folder) are deduplicated by content,
+preferring the denser block-level annotation. Every ``"label": "1"`` polygon
+is a bead instance. The converter writes normalized YOLO-seg ``.txt`` labels
+(class 0 = bead), copies the images into the destination and writes
+``data.yaml`` plus a ``pairs.json`` manifest.
 
 Examples
 --------
     python scripts/train_yolo_bead.py --convert-only
-    python scripts/train_yolo_bead.py \
-        --val-image-stem 2026-11-13-13-50-13_SaveImage
+    python scripts/train_yolo_bead.py --src data/yolo_train_data_2 \
+        --dst datasets/yolo_bead_seg_v2 --val-fraction 0.2 \
+        --model runs/segment/runs/yolo_bead_seg/train/weights/best.pt \
+        --project runs/yolo_bead_seg_v2
     python scripts/train_yolo_bead.py --export-only \
-        --weights runs/yolo_bead_seg/train/weights/best.pt
+        --weights runs/yolo_bead_seg_v2/train/weights/best.pt
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import random
 import shutil
 from pathlib import Path
 
@@ -60,6 +67,28 @@ def _find_image(group: Path, image_name: str, search_root: Path) -> Path | None:
     return sorted(matches)[0] if matches else None
 
 
+def _md5(path: Path) -> str:
+    digest = hashlib.md5()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _is_annotation(record: dict) -> bool:
+    return "标注" in record["group"] or "標注" in record["group"]
+
+
+def _record_priority(record: dict) -> tuple:
+    return (
+        not _is_annotation(record),
+        -len(record["polygons"]),
+        -sum(len(points) for points in record["polygons"]),
+        len(record["group"]),
+        record["group"],
+    )
+
+
 def convert(
     src: Path,
     dst: Path,
@@ -67,20 +96,27 @@ def convert(
     val_group: str,
     val_image_stem: str,
     val_index: int | None,
-) -> tuple[Path, dict]:
-    groups = sorted(d for d in src.iterdir() if d.is_dir())
+    val_fraction: float,
+    val_seed: int,
+    val_blocks: str,
+) -> tuple[Path, list[dict]]:
     records = []
-    for group in groups:
-        jsons = sorted(group.glob("*.json"))
-        if not jsons:
-            print(f"[skip] {group.name}: no JSON")
+    for json_path in sorted(src.rglob("*.json")):
+        group = json_path.parent
+        try:
+            data = json.loads(json_path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            print(f"[skip] {json_path}: {exc}")
             continue
-        data = json.loads(jsons[0].read_text(encoding="utf-8"))
+        if not isinstance(data.get("shapes"), list):
+            print(f"[skip] {json_path}: not a LabelMe JSON")
+            continue
         image_name = str(data.get("imagePath") or "")
         image = _find_image(group, image_name, search_root)
         if image is None:
-            print(f"[skip] {group.name}: image not found ({image_name})")
+            print(f"[skip] {json_path}: image not found ({image_name})")
             continue
+
         width = float(data.get("imageWidth") or 3120)
         height = float(data.get("imageHeight") or 4096)
         polygons = []
@@ -96,34 +132,83 @@ def convert(
                 (float(x) / width, float(y) / height) for x, y in points
             ])
         if not polygons:
-            print(f"[skip] {group.name}: no bead polygons")
+            print(f"[skip] {json_path}: no bead polygons")
             continue
+
         records.append({
-            "group": group.name,
+            "group": group.relative_to(src).as_posix(),
             "image": image,
-            "json": jsons[0],
+            "json": json_path,
             "polygons": polygons,
         })
 
-    if len(records) < 2:
-        raise SystemExit(f"need at least 2 usable groups, got {len(records)}")
+    by_digest: dict[str, list[dict]] = {}
+    for record in records:
+        by_digest.setdefault(_md5(record["image"]), []).append(record)
+    deduped = []
+    for group in by_digest.values():
+        chosen = sorted(group, key=_record_priority)[0]
+        deduped.append(chosen)
+        if len(group) > 1:
+            dropped = ", ".join(
+                r["group"] for r in group if r is not chosen
+            )
+            print(f"[dedupe] keep {chosen['group']} drop {dropped}")
+    records = sorted(deduped, key=lambda record: record["group"])
 
-    val = None
+    if len(records) < 2:
+        raise SystemExit(f"need at least 2 usable pairs, got {len(records)}")
+
     if val_group:
         val = next((r for r in records if r["group"] == val_group), None)
-    if val is None and val_image_stem:
+        if val is None:
+            val = next(
+                (r for r in records if Path(r["group"]).name == val_group),
+                None,
+            )
+        if val is None:
+            raise SystemExit(f"--val-group matched no pair: {val_group}")
+        val_records = [val]
+    elif val_image_stem:
         val = next(
             (r for r in records if r["image"].stem == val_image_stem), None
         )
-    if val is None and val_index is not None:
-        val = records[int(val_index) % len(records)]
-    if val is None:
-        val = records[-1]
-    train = [r for r in records if r is not val]
+        if val is None:
+            raise SystemExit(
+                f"--val-image-stem matched no pair: {val_image_stem}"
+            )
+        val_records = [val]
+    elif val_index is not None:
+        val_records = [records[int(val_index) % len(records)]]
+    elif val_blocks:
+        wanted = {
+            block.strip() for block in val_blocks.split(",") if block.strip()
+        }
+        val_records = [
+            r for r in records if r["group"].split("/", 1)[0] in wanted
+        ]
+        if not val_records:
+            raise SystemExit(f"--val-blocks matched no pair: {val_blocks}")
+        if len(val_records) == len(records):
+            raise SystemExit("--val-blocks selected every pair")
+    elif val_fraction > 0:
+        pool = records[:]
+        random.Random(val_seed).shuffle(pool)
+        n_val = max(1, min(len(records) - 1, round(len(records) * val_fraction)))
+        val_records = pool[:n_val]
+    else:
+        val_records = [records[-1]]
+
+    val_ids = {id(record) for record in val_records}
+    train = [record for record in records if id(record) not in val_ids]
+    if not train:
+        raise SystemExit("no training pairs left after split")
+    for index, record in enumerate(records):
+        record["out_stem"] = f"{index:03d}_{record['image'].stem}"
 
     print("[split]")
     for record in records:
-        role = "val  " if record is val else "train"
+        role = "val  " if id(record) in val_ids else "train"
         print(f"  {role} {record['group']}: {record['image']} "
               f"({len(record['polygons'])} polygons)")
 
@@ -133,21 +218,33 @@ def convert(
             if directory.exists():
                 shutil.rmtree(directory)
             directory.mkdir(parents=True, exist_ok=True)
+    for cache in (dst / "labels").glob("*.cache*"):
+        cache.unlink()
 
-    for split, selected in (("train", train), ("val", [val])):
+    manifest = []
+    for split, selected in (("train", train), ("val", val_records)):
         for record in selected:
             image = record["image"]
-            stem = image.stem
+            out_stem = record["out_stem"]
             shutil.copy2(
-                image, dst / "images" / split / f"{stem}{image.suffix.lower()}"
+                image,
+                dst / "images" / split / f"{out_stem}{image.suffix.lower()}",
             )
             lines = []
             for polygon in record["polygons"]:
                 coords = " ".join(f"{x:.6f} {y:.6f}" for x, y in polygon)
                 lines.append(f"0 {coords}")
-            (dst / "labels" / split / f"{stem}.txt").write_text(
+            (dst / "labels" / split / f"{out_stem}.txt").write_text(
                 "\n".join(lines) + "\n", encoding="utf-8"
             )
+            manifest.append({
+                "split": split,
+                "group": record["group"],
+                "image": str(record["image"].resolve()),
+                "json": str(record["json"].resolve()),
+                "out_stem": out_stem,
+                "polygons": len(record["polygons"]),
+            })
 
     data_yaml = dst / "data.yaml"
     data_yaml.write_text(
@@ -163,8 +260,11 @@ def convert(
         ),
         encoding="utf-8",
     )
-    print(f"[data] {data_yaml}")
-    return data_yaml, val
+    (dst / "pairs.json").write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    print(f"[data] {data_yaml} train={len(train)} val={len(val_records)}")
+    return data_yaml, val_records
 
 
 def train(args, data_yaml: Path) -> Path:
@@ -249,6 +349,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--val-group", default="")
     p.add_argument("--val-image-stem", default="")
     p.add_argument("--val-index", type=int, default=None)
+    p.add_argument("--val-fraction", type=float, default=0.0)
+    p.add_argument("--val-seed", type=int, default=0)
+    p.add_argument("--val-blocks", default="")
     p.add_argument("--model", default="yolov8n-seg.pt")
     p.add_argument("--epochs", type=int, default=200)
     p.add_argument("--imgsz", type=int, default=1024)
@@ -282,6 +385,9 @@ def main() -> None:
         args.val_group,
         args.val_image_stem,
         args.val_index,
+        args.val_fraction,
+        args.val_seed,
+        args.val_blocks,
     )
     if args.convert_only:
         return

@@ -64,7 +64,7 @@ python utils/visualize_label.py --sample-dir datasets/waam_official/val/frame_00
 如果只有“预测标签 + 任意名字的原图”（例如 VM 的 `result/pred.png` + `test.png`），用部署叠加脚本：
 
 ```bash
-python scripts/stage2_overlay.py --pred vis_yolo_test/stage2_pred.png --image data/第二块/20/2026-11-13-13-50-13_SaveImage.png --exe-json vis_yolo_test/stage2_exe_result.json --out-dir vis_yolo_test --name stage2_final
+python utils/stage2_overlay.py --pred vis_yolo_test/stage2_pred.png --image data/第二块/20/2026-11-13-13-50-13_SaveImage.png --exe-json vis_yolo_test/stage2_exe_result.json --out-dir vis_yolo_test --name stage2_final
 ```
 
 - 默认：`--pred vis_yolo_test/stage2_pred.png`、`--image` 为测试帧、`--out-dir vis_yolo_test`、`--name stage2_final`、`--width 1400`。
@@ -88,6 +88,7 @@ python utils/paper_analysis/paper_gpoe_proof.py --out docs/assets/paper_gpoe_pro
 
 - 默认：`--data-root datasets/waam_official`、`--split val`、`--models baseline mid`、`--legacy-models baseline`。
 - 其他：`paper_analysis/visualize_distribution.py`、`gpoe_diagnostics.py`、`badcase_report.py`、`eval_point_detail.py`、`branch_ablation.py`、`modality_ablation.py`，均支持 `--help`。
+- 部署模式对比：`python utils/paper_analysis/compare_stage2_modes.py --a <per_instance.png> --b <union.png> --out-dir vis_yolo_test`。
 
 ## 8. 已废弃（仅在 `legacy/` 存档，不要用于 r5）
 
