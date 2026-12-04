@@ -67,6 +67,8 @@ class StyleCVAEUNetTest(unittest.TestCase):
                          (1, self.c, 32, 32))
         self.assertEqual(tuple(out["z_style"].shape), (1, 1, 32))
         self.assertIsNotNone(out["mu_post"])
+        self.assertEqual(tuple(out["proto_probs"].shape),
+                         (1, self.n, self.c))
 
         criterion = TokenOQPFLoss(
             w_seg=1.0,
@@ -100,6 +102,17 @@ class StyleCVAEUNetTest(unittest.TestCase):
             float(self.model.style_unet.film1.proj.weight.grad.abs().sum()),
             0.0,
         )
+        self.assertGreater(
+            float(self.model.style_unet.dec1.net[0].weight.grad.abs().sum()),
+            0.0,
+        )
+        self.assertGreater(
+            float(self.model.rgb_encoder.e1[0].weight.grad.abs().sum()),
+            0.0,
+        )
+        self.assertGreater(
+            float(self.model.vae.proto_mu.grad.abs().sum()), 0.0
+        )
 
     def test_inference_prior_mc(self):
         self.model.eval()
@@ -108,13 +121,43 @@ class StyleCVAEUNetTest(unittest.TestCase):
         self.assertIsNone(out["mu_post"])
         self.assertEqual(tuple(out["img_probs_mc"].shape),
                          (1, 8, self.c, 32, 32))
-        self.assertEqual(tuple(out["img_uncertainty"].shape), (1, 32, 32))
+        self.assertEqual(tuple(out["img_uncertainty"].shape),
+                         (1, 1, 32, 32))
         self.assertEqual(tuple(out["z_style"].shape), (1, 8, 32))
+        self.assertEqual(out["pt_uncertainty"], [])
         prob_sum = out["img_probs_mc"].sum(2)
         self.assertTrue(torch.allclose(
             prob_sum, torch.ones_like(prob_sum), atol=1e-5
         ))
         self.assertTrue(torch.isfinite(out["img_uncertainty"]).all())
+
+    def test_point_uncertainty_with_mc(self):
+        self.model.eval()
+        p = 8
+        tok = torch.arange(p) % self.n
+        uv = torch.rand(p, 2) * 32
+        with torch.no_grad():
+            out = self.model(
+                torch.randn(1, self.n, 768),
+                torch.randn(1, self.n, 1152),
+                self.coords,
+                self.mask,
+                torch.ones(1, self.n, dtype=torch.bool),
+                (16, 16),
+                pt_geom_tokens=torch.randn(1, self.n, 20),
+                quality=torch.rand(1, self.n, 1),
+                rgb_patches=torch.randn(1, self.n, 3, p, p),
+                num_samples=4,
+                point_feat=[torch.randn(1, 1152, p)],
+                point_xyz=[torch.randn(1, p, 3)],
+                point_geom=[torch.randn(1, p, 10)],
+                point_uv=[uv],
+                point_token=[tok],
+                point_valid=[torch.ones(p, dtype=torch.bool)],
+            )
+        self.assertEqual(tuple(out["pt_logits"][0].shape), (1, p, self.c))
+        self.assertEqual(tuple(out["pt_uncertainty"][0].shape), (1, p))
+        self.assertTrue(torch.isfinite(out["pt_uncertainty"][0]).all())
 
 
 if __name__ == "__main__":

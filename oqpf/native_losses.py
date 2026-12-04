@@ -107,7 +107,8 @@ class TokenOQPFLoss(nn.Module):
         w_quality: float = 2.0,
         w_priv: float = 1.3e-3,
         w_align: float = 0.05,
-        w_kl_style: float = 0.01,
+        w_kl_style: float = 0.005,
+        w_proto_sep: float = 0.01,
         img_class_weights: list[float] | None = None,
         pt_class_weights: list[float] | None = None,
         pt_balance_ratio: float = 0.0,
@@ -122,6 +123,7 @@ class TokenOQPFLoss(nn.Module):
         self.w_priv = w_priv
         self.w_align = w_align
         self.w_kl_style = float(w_kl_style)
+        self.w_proto_sep = float(w_proto_sep)
         self.img_class_weights = img_class_weights
         self.pt_class_weights = pt_class_weights
         self.pt_balance_ratio = float(pt_balance_ratio)
@@ -273,16 +275,35 @@ class TokenOQPFLoss(nn.Module):
         cal_pt = (out["rec_P"] - out["S_P"].detach()).pow(2).mean(-1)
         loss_cal = _weighted_mean(cal_img, w_img) + _weighted_mean(cal_pt, w_pt)
 
-        kl_I = 0.5 * (
-            out["Sigma_I"] + out["mu_I"].pow(2) - out["Sigma_I"].log() - 1.0
-        ).sum(-1)
-        kl_P = 0.5 * (
-            out["varsigma_P"]
-            + out["mu_P"].pow(2)
-            - out["varsigma_P"].log()
-            - 1.0
-        ).sum(-1)
-        loss_kl = _weighted_mean(kl_I, w_img) + _weighted_mean(kl_P, w_pt)
+        proto_mu = out.get("proto_mu")
+        proto_var = out.get("proto_var")
+        loss_kl_proto = zero
+        loss_proto_sep = zero
+        if proto_mu is not None and proto_var is not None:
+            classes = proto_mu.shape[0]
+            labels = img_labels.clamp(0, classes - 1)
+            valid_px = (img_labels != 255).unsqueeze(-1)
+            onehot = F.one_hot(labels, classes).float()
+            onehot = onehot * valid_px.to(onehot.dtype)
+            soft_target = onehot.sum(dim=(2, 3)) / valid_px.sum(
+                dim=(2, 3)
+            ).clamp_min(1.0)
+            mu_target = soft_target @ proto_mu
+            var_target = (soft_target @ proto_var).clamp_min(1e-6)
+            mu_f = out["mu"]
+            var_f = out["Sigma"].clamp_min(1e-6)
+            kl = 0.5 * (
+                (var_target / var_f).log()
+                + (var_f + (mu_f - mu_target).pow(2)) / var_target
+                - 1.0
+            ).sum(-1)
+            loss_kl_proto = _weighted_mean(kl, token_mask.float())
+            norm = F.normalize(proto_mu, dim=-1)
+            sim = norm @ norm.t()
+            off = sim - torch.diag_embed(torch.diagonal(sim))
+            loss_proto_sep = off.pow(2).sum()
+
+        loss_kl = loss_kl_proto
 
         # Own-point tokens supervise s_hat against the observed s_P.  A token that
         # has lost its own points but still has a point-cloud context is
@@ -318,13 +339,13 @@ class TokenOQPFLoss(nn.Module):
         loss_kl_style = zero
         if (
             self.w_kl_style > 0
-            and out.get("mu_post") is not None
-            and out.get("mu_prior") is not None
+            and out.get("mu_style_post") is not None
+            and out.get("mu_style_prior") is not None
         ):
-            mu_p = out["mu_prior"]
-            lv_p = out["logvar_prior"]
-            mu_q = out["mu_post"]
-            lv_q = out["logvar_post"]
+            mu_p = out["mu_style_prior"]
+            lv_p = out["logvar_style_prior"]
+            mu_q = out["mu_style_post"]
+            lv_q = out["logvar_style_post"]
             loss_kl_style = 0.5 * (
                 lv_p - lv_q
                 + (lv_q.exp() + (mu_q - mu_p).pow(2)) / lv_p.exp().clamp_min(
@@ -337,7 +358,8 @@ class TokenOQPFLoss(nn.Module):
             self.w_seg * loss_seg
             + self.w_seg_shared * loss_seg_shared
             + self.w_cal * loss_cal
-            + self.w_kl * loss_kl
+            + self.w_kl * loss_kl_proto
+            + self.w_proto_sep * loss_proto_sep
             + self.w_quality * loss_quality
             + self.w_priv * loss_priv
             + self.w_align * loss_align
@@ -350,7 +372,9 @@ class TokenOQPFLoss(nn.Module):
             "cal": loss_cal,
             "cal_img": cal_img.mean(),
             "cal_pt": cal_pt.mean(),
-            "kl": loss_kl,
+            "kl": loss_kl_proto,
+            "kl_proto": loss_kl_proto,
+            "proto_sep": loss_proto_sep,
             "kl_style": loss_kl_style,
             "quality": loss_quality,
             "priv": loss_priv,

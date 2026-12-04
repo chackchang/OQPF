@@ -152,10 +152,43 @@ class SharedPrivateVAE(nn.Module):
     deterministic and lives in `native_fusion.py`.
     """
 
-    def __init__(self, dim: int, latent: int, hidden: int = 128):
+    def __init__(
+        self, dim: int, latent: int, hidden: int = 128,
+        num_classes: int = 4,
+    ):
         super().__init__()
+        self.latent = int(latent)
+        self.num_classes = int(num_classes)
         self.image = SharedVAE(dim, latent, variance="free", hidden=hidden)
         self.point = SharedVAE(dim, latent, variance="quality", hidden=hidden)
+        self.proto_mu = nn.Parameter(
+            torch.empty(self.num_classes, self.latent)
+        )
+        nn.init.orthogonal_(self.proto_mu, gain=2.0)
+        self.proto_logvar = nn.Parameter(
+            torch.zeros(self.num_classes, self.latent)
+        )
+
+    def proto_var(self) -> torch.Tensor:
+        return self.proto_logvar.clamp(-4.0, 2.0).exp()
+
+    def query_prototypes(
+        self, mu: torch.Tensor, sigma: torch.Tensor
+    ) -> torch.Tensor:
+        """Soft class-prototype assignment for each token distribution."""
+        if sigma.shape[-1] == 1:
+            sigma = sigma.expand_as(mu)
+        var = self.proto_var().to(device=mu.device, dtype=mu.dtype)
+        proto = self.proto_mu.to(mu.dtype)
+        for _ in range(mu.dim() - 1):
+            proto = proto.unsqueeze(0)
+            var = var.unsqueeze(0)
+        diff = mu.unsqueeze(mu.dim() - 1) - proto
+        score = -0.5 * (
+            (diff.pow(2) + sigma.unsqueeze(sigma.dim() - 1))
+            / var
+        ).sum(-1)
+        return F.softmax(score / (self.latent ** 0.5), dim=-1)
 
     def forward(
         self,
@@ -190,4 +223,6 @@ class SharedPrivateVAE(nn.Module):
             "s_hat": s_hat,
             "rec_I": self.image.reconstruct(mu_I),
             "rec_P": self.point.reconstruct(mu_P),
+            "proto_mu": self.proto_mu,
+            "proto_var": self.proto_var(),
         }

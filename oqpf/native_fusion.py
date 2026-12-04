@@ -83,7 +83,7 @@ class FiLM(nn.Module):
 
 
 class StyleModulatedUNetDecoder(nn.Module):
-    """1/8x gPoE features -> FiLM-modulated 1x feature map."""
+    """1/8x gPoE+prototype features -> FiLM-modulated 1x feature map."""
 
     def __init__(self, dim: int, style_dim: int = 32, c_hr: int = 32):
         super().__init__()
@@ -92,53 +92,67 @@ class StyleModulatedUNetDecoder(nn.Module):
         self.in_conv = nn.Conv2d(dim, 128, 1)
         self.up4 = nn.ConvTranspose2d(128, 128, 2, stride=2)
         self.dec4 = _ConvBlock(256, 128)
+        self.dec4_noskip = _ConvBlock(128, 128)
         self.film4 = FiLM(128, style_dim)
         self.up2 = nn.ConvTranspose2d(128, 64, 2, stride=2)
         self.dec2 = _ConvBlock(128, 64)
+        self.dec2_noskip = _ConvBlock(64, 64)
         self.film2 = FiLM(64, style_dim)
         self.up1 = nn.ConvTranspose2d(64, 32, 2, stride=2)
         self.dec1 = _ConvBlock(64, 32)
+        self.dec1_noskip = _ConvBlock(32, 32)
         self.film1 = FiLM(32, style_dim)
 
     def forward(
         self,
-        gpoe: torch.Tensor,        # [B,d,h,w] at 1/8x
-        e1: torch.Tensor,          # [B,32,8h,8w]
-        e2: torch.Tensor,          # [B,64,4h,4w]
-        e4: torch.Tensor,          # [B,128,2h,2w]
+        gpoe: torch.Tensor,        # [B,d+num_classes,h,w] at 1/8x
+        e1: torch.Tensor | None,   # [B,32,8h,8w]
+        e2: torch.Tensor | None,   # [B,64,4h,4w]
+        e4: torch.Tensor | None,   # [B,128,2h,2w]
         z: torch.Tensor,           # [B,K,style_dim]
     ) -> torch.Tensor:             # [B,K,32,8h,8w]
         b, d, h, w = gpoe.shape
         k = z.shape[1]
         g = gpoe.unsqueeze(1).expand(b, k, d, h, w).reshape(b * k, d, h, w)
-        e1r = e1.unsqueeze(1).expand(b, k, *e1.shape[1:]).reshape(
-            b * k, *e1.shape[1:]
-        )
-        e2r = e2.unsqueeze(1).expand(b, k, *e2.shape[1:]).reshape(
-            b * k, *e2.shape[1:]
-        )
-        e4r = e4.unsqueeze(1).expand(b, k, *e4.shape[1:]).reshape(
-            b * k, *e4.shape[1:]
-        )
+        has_skip = e1 is not None and e2 is not None and e4 is not None
+        if has_skip:
+            e1r = e1.unsqueeze(1).expand(b, k, *e1.shape[1:]).reshape(
+                b * k, *e1.shape[1:]
+            )
+            e2r = e2.unsqueeze(1).expand(b, k, *e2.shape[1:]).reshape(
+                b * k, *e2.shape[1:]
+            )
+            e4r = e4.unsqueeze(1).expand(b, k, *e4.shape[1:]).reshape(
+                b * k, *e4.shape[1:]
+            )
         zf = z.reshape(b * k, self.style_dim)
 
         x = self.in_conv(g)
         x = self.up4(x)
-        x = F.interpolate(x, size=e4r.shape[-2:], mode="bilinear",
-                          align_corners=False)
-        x = self.dec4(torch.cat([x, e4r], dim=1))
+        if has_skip:
+            x = F.interpolate(x, size=e4r.shape[-2:], mode="bilinear",
+                              align_corners=False)
+            x = self.dec4(torch.cat([x, e4r], dim=1))
+        else:
+            x = self.dec4_noskip(x)
         x = self.film4(x, zf)
 
         x = self.up2(x)
-        x = F.interpolate(x, size=e2r.shape[-2:], mode="bilinear",
-                          align_corners=False)
-        x = self.dec2(torch.cat([x, e2r], dim=1))
+        if has_skip:
+            x = F.interpolate(x, size=e2r.shape[-2:], mode="bilinear",
+                              align_corners=False)
+            x = self.dec2(torch.cat([x, e2r], dim=1))
+        else:
+            x = self.dec2_noskip(x)
         x = self.film2(x, zf)
 
         x = self.up1(x)
-        x = F.interpolate(x, size=e1r.shape[-2:], mode="bilinear",
-                          align_corners=False)
-        x = self.dec1(torch.cat([x, e1r], dim=1))
+        if has_skip:
+            x = F.interpolate(x, size=e1r.shape[-2:], mode="bilinear",
+                              align_corners=False)
+            x = self.dec1(torch.cat([x, e1r], dim=1))
+        else:
+            x = self.dec1_noskip(x)
         x = self.film1(x, zf)
         return x.reshape(b, k, self.c_hr, *x.shape[-2:])
 
@@ -213,13 +227,14 @@ class GlobalBoundaryStyleCVAE(nn.Module):
     ):
         super().__init__()
         self.dim = int(dim)
+        self.num_classes = int(num_classes)
         self.style_dim = int(style_dim)
         self.prior_encoder = PriorStyleEncoder(
-            2 * self.dim + 4, style_dim, hidden
+            2 * self.dim + self.num_classes, style_dim, hidden
         )
         self.label_encoder = _LabelStyleEncoder(num_classes)
         self.posterior_encoder = PosteriorStyleEncoder(
-            2 * self.dim + 4 + self.label_encoder.out_dim,
+            2 * self.dim + self.num_classes + self.label_encoder.out_dim,
             style_dim, hidden,
         )
 
@@ -242,8 +257,7 @@ class GlobalBoundaryStyleCVAE(nn.Module):
     def forward(
         self,
         fused: torch.Tensor,             # [B,N,d]
-        sigma: torch.Tensor,             # [B,N,latent]
-        s_hat: torch.Tensor,             # [B,N,1]
+        proto_probs: torch.Tensor,       # [B,N,C]
         token_mask: torch.Tensor,        # [B,N]
         roi_labels: torch.Tensor | None = None,
     ) -> dict:
@@ -256,19 +270,8 @@ class GlobalBoundaryStyleCVAE(nn.Module):
         maxv = torch.where(
             mask.any(1, keepdim=True), maxv, torch.zeros_like(maxv)
         )
-
-        def masked_stats(x: torch.Tensor):
-            ww = mask.float()
-            n = ww.sum(1).clamp_min(1.0)
-            m = (x * ww).sum(1) / n
-            var = ((x - m.unsqueeze(1)).pow(2) * ww).sum(1) / n
-            return m.unsqueeze(-1), var.unsqueeze(-1)
-
-        sigma_mean, sigma_var = masked_stats(sigma.mean(-1))
-        s_mean, s_var = masked_stats(s_hat.squeeze(-1))
-        prior_in = torch.cat(
-            [mean, maxv, sigma_mean, sigma_var, s_mean, s_var], dim=-1
-        )
+        proto_mean = (proto_probs * w).sum(1) / denom
+        prior_in = torch.cat([mean, maxv, proto_mean], dim=-1)
         mu_prior, logvar_prior = self.prior_encoder(prior_in)
         logvar_prior = logvar_prior.clamp(-10.0, 10.0)
 
@@ -409,7 +412,10 @@ class TokenOQPFFusionBlock(nn.Module):
         # memorising train-only appearance/geometry.
         self.priv_drop = nn.Dropout(p=0.4)
 
-        self.vae = SharedPrivateVAE(dim=d, latent=latent, hidden=vae_hidden)
+        self.vae = SharedPrivateVAE(
+            dim=d, latent=latent, hidden=vae_hidden,
+            num_classes=num_classes,
+        )
 
         self.dec_rgb = mlp(latent, d)
         self.dec_pt = mlp(latent, d)
@@ -436,7 +442,7 @@ class TokenOQPFFusionBlock(nn.Module):
             hidden=max(128, d),
         )
         self.style_unet = StyleModulatedUNetDecoder(
-            d, style_dim=self.style_dim, c_hr=self.c_hr
+            d + num_classes, style_dim=self.style_dim, c_hr=self.c_hr
         )
         self.img_head = nn.Conv2d(self.c_hr, num_classes, 3, padding=1)
         # 2D high-resolution feature -> per-point feature, zero-initialized so
@@ -508,6 +514,21 @@ class TokenOQPFFusionBlock(nn.Module):
         )
         return folded[0]
 
+    def _dense_labels_from_tokens(
+        self,
+        token_labels: torch.Tensor,  # [M,8,8]
+        coords: torch.Tensor,        # [M,2] global (gy,gx)
+        y0: int, x0: int, y1: int, x1: int,
+    ) -> torch.Tensor:               # [H_roi,W_roi]
+        p = self.patch_size
+        h, w = (y1 - y0) * p, (x1 - x0) * p
+        dense = token_labels.new_full((h, w), 255)
+        rel = coords - coords.new_tensor([y0, x0])
+        for k in range(rel.shape[0]):
+            ry, rx = int(rel[k, 0]), int(rel[k, 1])
+            dense[ry * p:(ry + 1) * p, rx * p:(rx + 1) * p] = token_labels[k]
+        return dense
+
     def forward(
         self,
         rgb_tokens: torch.Tensor,       # [B,N,768]
@@ -520,6 +541,7 @@ class TokenOQPFFusionBlock(nn.Module):
         quality: torch.Tensor | None = None,  # [B,N,1]
         rgb_patches: torch.Tensor | None = None,  # [B,N,3,8,8]
         roi_labels: torch.Tensor | None = None,   # [B,H,W], 255 = padding
+        img_labels: torch.Tensor | None = None,   # [B,N,8,8]
         roi_boxes: torch.Tensor | None = None,    # [B,4] (y0,x0,h,w)
         num_samples: int = 1,
         point_feat: list | None = None,
@@ -618,19 +640,75 @@ class TokenOQPFFusionBlock(nn.Module):
             raise ValueError(f"fi_mode must be full/shared/private, got {fi_mode!r}")
         F_P = dec_P
 
-        style_out = self.style_cvae(
-            F_I, Sigma, s_hat, token_mask,
-            roi_labels=roi_labels if self.training else None,
-        )
-        if self.training and style_out["mu_post"] is not None:
-            z_style = self.style_cvae.reparameterize(
-                style_out["mu_post"], style_out["logvar_post"]
-            ).unsqueeze(1)
-        else:
-            k = 1 if self.training else max(1, int(num_samples))
-            z_style = self.style_cvae.sample_prior(
-                style_out["mu_prior"], style_out["logvar_prior"], k
+        proto_probs = self.vae.query_prototypes(mu, Sigma)
+        style_labels = roi_labels
+        if self.training and style_labels is None and img_labels is not None:
+            dense = []
+            for i in range(b):
+                valid_i = token_mask[i].bool()
+                coords_i = patch_coords[i][valid_i].to(torch.long)
+                y0i, x0i = int(coords_i[:, 0].min()), int(
+                    coords_i[:, 1].min()
+                )
+                y1i = int(coords_i[:, 0].max()) + 1
+                x1i = int(coords_i[:, 1].max()) + 1
+                dense.append(self._dense_labels_from_tokens(
+                    img_labels[i][valid_i], coords_i,
+                    y0i, x0i, y1i, x1i,
+                ))
+            hmax = max(x.shape[0] for x in dense)
+            wmax = max(x.shape[1] for x in dense)
+            style_labels = img_labels.new_full(
+                (b, hmax, wmax), 255
             )
+            for i, x in enumerate(dense):
+                style_labels[i, : x.shape[0], : x.shape[1]] = x
+
+        style_out = self.style_cvae(
+            F_I, proto_probs, token_mask,
+            roi_labels=style_labels if self.training else None,
+        )
+        if self.training:
+            if style_out["mu_post"] is not None:
+                z_style = self.style_cvae.reparameterize(
+                    style_out["mu_post"], style_out["logvar_post"]
+                ).unsqueeze(1)
+            else:
+                z_style = style_out["mu_prior"].unsqueeze(1)
+            H = h.unsqueeze(1)
+        else:
+            k = max(1, int(num_samples))
+            if k <= 1:
+                z_style = style_out["mu_prior"].unsqueeze(1)
+                H = mu.unsqueeze(1)
+            else:
+                z_style = self.style_cvae.sample_prior(
+                    style_out["mu_prior"], style_out["logvar_prior"], k
+                )
+                eps = torch.randn(
+                    b, k, n, self.latent,
+                    device=mu.device, dtype=mu.dtype,
+                )
+                H = mu.unsqueeze(1) + Sigma.unsqueeze(1).sqrt() * eps
+
+        k_style = z_style.shape[1]
+        P_I_k = P_I.unsqueeze(1).expand(-1, k_style, -1, -1)
+        g_I_k = torch.sigmoid(self.priv_gate_rgb(
+            torch.cat([H, P_I_k], dim=-1)
+        ))
+        dec_I_k = self.dec_rgb(H)
+        dec_P_k = self.dec_pt(H)
+        if fi_mode == "shared":
+            F_I_k = dec_I_k
+        elif fi_mode == "private":
+            F_I_k = g_I_k * P_I_k
+        elif fi_mode == "full":
+            F_I_k = dec_I_k + g_I_k * P_I_k
+        else:
+            raise ValueError(f"fi_mode must be full/shared/private, got {fi_mode!r}")
+        F_P_k = dec_P_k
+        Sigma_k = Sigma.unsqueeze(1).expand(-1, k_style, -1, -1)
+        proto_probs_k = self.vae.query_prototypes(H, Sigma_k)
 
         gy, gx = int(grid_size[0]), int(grid_size[1])
         boxes = []
@@ -674,28 +752,43 @@ class TokenOQPFFusionBlock(nn.Module):
             y1 = coords[:, 0].max().item() + 1
             x1 = coords[:, 1].max().item() + 1
 
-            feat_grid = rgb_tokens.new_zeros((self.d, gy, gx))
-            feat_grid[:, coords[:, 0], coords[:, 1]] = (
-                F_I[i][valid].transpose(0, 1)
+            feat_grid = rgb_tokens.new_zeros(
+                (self.d + self.num_classes, gy, gx)
             )
-            gpoe_crop = feat_grid[:, y0:y1, x0:x1].unsqueeze(0)
             if rgb_patches is None:
-                raise ValueError("rgb_patches is required for the style U-Net")
-            canvas = self._rgb_canvas(
-                rgb_patches[i][valid], coords, y0, x0, y1, x1
-            )
-            e1, e2, e4 = self.rgb_encoder(canvas.unsqueeze(0))
-            hr = self.style_unet(
-                gpoe_crop, e1, e2, e4, z_style[i:i + 1]
-            )                                      # [1,K,32,H_roi,W_roi]
-            k_here = hr.shape[1]
-            logits = self.img_head(
-                hr.reshape(k_here, self.c_hr, *hr.shape[-2:])
-            )                                      # [K,C,H,W]
+                e1 = e2 = e4 = None
+            else:
+                canvas = self._rgb_canvas(
+                    rgb_patches[i][valid], coords, y0, x0, y1, x1
+                )
+                e1, e2, e4 = self.rgb_encoder(canvas.unsqueeze(0))
+
+            logits_k = []
+            hr_mean = None
+            for kk in range(k_style):
+                feat_grid.zero_()
+                feat_grid[:, coords[:, 0], coords[:, 1]] = torch.cat(
+                    [F_I_k[i, kk][valid], proto_probs_k[i, kk][valid]],
+                    dim=-1,
+                ).transpose(0, 1)
+                gpoe_crop = feat_grid[:, y0:y1, x0:x1].unsqueeze(0)
+                hr = self.style_unet(
+                    gpoe_crop, e1, e2, e4,
+                    z_style[i:i + 1, kk:kk + 1],
+                )                                  # [1,1,32,H_roi,W_roi]
+                logits_k.append(
+                    self.img_head(hr.reshape(
+                        1, self.c_hr, *hr.shape[-2:]
+                    ))[0]
+                )
+                hr_mean = hr.mean(1) if hr_mean is None else (
+                    hr_mean + hr.mean(1)
+                )
+            logits = torch.stack(logits_k, dim=0)  # [K,C,H,W]
             probs = logits.softmax(1)
             probs_list.append(probs)
             logits_list.append(logits.mean(0))
-            if k_here > 1:
+            if k_style > 1:
                 p_mean = probs.mean(0)
                 uncertainty_list.append(
                     -(p_mean * p_mean.clamp_min(1e-8).log()).sum(0)
@@ -704,25 +797,28 @@ class TokenOQPFFusionBlock(nn.Module):
                 uncertainty_list.append(
                     rgb_tokens.new_zeros(hr.shape[-2:])
                 )
-            hr_feats.append(hr.mean(1))
+            hr_feats.append(hr_mean / k_style)
 
             # Training-only auxiliary branch: decode the shared feature alone
             # through the same U-Net/head weights so it cannot be bypassed.
             if self.training:
-                shared_grid = rgb_tokens.new_zeros((self.d, gy, gx))
-                shared_grid[:, coords[:, 0], coords[:, 1]] = (
-                    dec_I[i][valid].transpose(0, 1)
+                shared_grid = rgb_tokens.new_zeros(
+                    (self.d + self.num_classes, gy, gx)
                 )
+                shared_grid[:, coords[:, 0], coords[:, 1]] = torch.cat(
+                    [dec_I_k[i, 0][valid], proto_probs_k[i, 0][valid]],
+                    dim=-1,
+                ).transpose(0, 1)
                 shared_crop = shared_grid[:, y0:y1, x0:x1].unsqueeze(0)
                 shared_hr = self.style_unet(
-                    shared_crop, e1, e2, e4, z_style[i:i + 1]
+                    shared_crop, e1, e2, e4, z_style[i:i + 1, 0:1]
                 )
                 shared_logits_list.append(
                     self.img_head(
                         shared_hr.reshape(
-                            k_here, self.c_hr, *shared_hr.shape[-2:]
+                            1, self.c_hr, *shared_hr.shape[-2:]
                         )
-                    ).mean(0)
+                    )[0]
                 )
             boxes.append([y0, x0, y1 - y0, x1 - x0])
 
@@ -734,14 +830,14 @@ class TokenOQPFFusionBlock(nn.Module):
         img_probs_mc = rgb_tokens.new_zeros(
             (b, k_style, self.num_classes, out_h, out_w)
         )
-        img_uncertainty = rgb_tokens.new_zeros((b, out_h, out_w))
+        img_uncertainty = rgb_tokens.new_zeros((b, 1, out_h, out_w))
         for i, x in enumerate(logits_list):
             img_probs_mc[i, :, :, : x.shape[-2], : x.shape[-1]] = (
                 probs_list[i][:, :, : x.shape[-2], : x.shape[-1]]
             )
             img_logits[i, :, : x.shape[-2], : x.shape[-1]] = x
             img_uncertainty[
-                i, : x.shape[-2], : x.shape[-1]
+                i, 0, : x.shape[-2], : x.shape[-1]
             ] = uncertainty_list[i]
         shared_img_logits = None
         if self.training:
@@ -754,6 +850,7 @@ class TokenOQPFFusionBlock(nn.Module):
                                     device=rgb_tokens.device)
 
         pt_logits = []
+        pt_uncertainty = []
         shared_pt_logits = []
         if point_feat is not None:
             for i in range(b):
@@ -762,6 +859,7 @@ class TokenOQPFFusionBlock(nn.Module):
                     pt_logits.append(
                         rgb_tokens.new_zeros((1, 0, self.num_classes))
                     )
+                    pt_uncertainty.append(rgb_tokens.new_zeros((1, 0)))
                     continue
                 x_point = self.pt_point_norm(
                     self.pt_proj(pf.transpose(1, 2))
@@ -773,14 +871,8 @@ class TokenOQPFFusionBlock(nn.Module):
                         )
                     )
                 tok = point_token[i].to(torch.long)
-                F_P_point = F_P[i].index_select(0, tok).unsqueeze(0)
-                # Per-point feature dominates; the gPoE fused token feature is
-                # a LayerNorm-ed, small residual.  ``pt_use_fused=False`` is the
-                # diagnostic variant that removes F_P entirely.
-                feat = x_point
-                if self.pt_use_fused:
-                    feat = feat + self.gamma_pt * self.pt_fused_norm(F_P_point)
                 hr_feat = hr_feats[i] if i < len(hr_feats) else None
+                base = x_point
                 if hr_feat is not None and point_uv is not None:
                     uv = point_uv[i].to(
                         device=rgb_tokens.device, dtype=torch.float32
@@ -806,17 +898,42 @@ class TokenOQPFFusionBlock(nn.Module):
                         padding_mode="border", align_corners=False,
                     )
                     sampled = sampled.squeeze(-1).transpose(1, 2)
-                    feat = feat + self.img_to_pt(sampled)
-                if point_xyz is not None:
-                    feat = self.pt_fp(
-                        point_xyz[i],
-                        feat,
-                        valid=point_valid[i].unsqueeze(0)
-                        if point_valid is not None else None,
+                    base = base + self.img_to_pt(sampled)
+
+                logits_ks = []
+                for kk in range(k_style):
+                    F_P_point = F_P_k[i, kk].index_select(0, tok).unsqueeze(0)
+                    feat = base
+                    if self.pt_use_fused:
+                        feat = feat + self.gamma_pt * self.pt_fused_norm(
+                            F_P_point
+                        )
+                    if point_xyz is not None:
+                        feat = self.pt_fp(
+                            point_xyz[i],
+                            feat,
+                            valid=point_valid[i].unsqueeze(0)
+                            if point_valid is not None else None,
+                        )
+                    logits_ks.append(self.pt_head(feat))
+                if k_style > 1:
+                    stacked = torch.stack(logits_ks, dim=0)
+                    probs = stacked.softmax(-1)
+                    p_mean = probs.mean(0)
+                    pt_logits.append(stacked.mean(0))
+                    pt_uncertainty.append(
+                        -(p_mean * p_mean.clamp_min(1e-8).log()).sum(-1)
                     )
-                pt_logits.append(self.pt_head(feat))
+                else:
+                    pt_logits.append(logits_ks[0])
+                    pt_uncertainty.append(
+                        logits_ks[0].new_zeros(logits_ks[0].shape[:2])
+                    )
+
                 if self.training:
-                    shared_feat = dec_P[i].index_select(0, tok).unsqueeze(0)
+                    shared_feat = dec_P_k[i, 0].index_select(
+                        0, tok
+                    ).unsqueeze(0)
                     if point_xyz is not None:
                         shared_feat = self.pt_fp(
                             point_xyz[i],
@@ -836,6 +953,14 @@ class TokenOQPFFusionBlock(nn.Module):
             "logvar_prior": style_out["logvar_prior"],
             "mu_post": style_out["mu_post"],
             "logvar_post": style_out["logvar_post"],
+            "mu_style_prior": style_out["mu_prior"],
+            "logvar_style_prior": style_out["logvar_prior"],
+            "mu_style_post": style_out["mu_post"],
+            "logvar_style_post": style_out["logvar_post"],
+            "proto_probs": proto_probs,
+            "proto_mu": vae_out["proto_mu"],
+            "proto_var": vae_out["proto_var"],
+            "pt_uncertainty": pt_uncertainty,
             "pt_logits": pt_logits,
             "S_I": S_I,
             "P_I": P_I,

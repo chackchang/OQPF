@@ -152,8 +152,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--vae-hidden", default=128, type=int)
     p.add_argument("--style-dim", default=32, type=int,
                    help="global boundary-style CVAE latent dimension")
-    p.add_argument("--w-kl-style", default=0.01, type=float,
+    p.add_argument("--w-kl-style", default=0.005, type=float,
                    help="weight for posterior-to-prior style KL")
+    p.add_argument("--w-proto-sep", default=0.01, type=float,
+                   help="weight for class-prototype separation")
     p.add_argument("--style-kl-warmup", default=5, type=int,
                    help="linear warmup epochs for the style KL term")
     p.add_argument("--num-samples", default=1, type=int,
@@ -460,7 +462,8 @@ def build_components_native(args, device, meta):
         w_quality=args.w_quality,
         w_priv=args.w_priv,
         w_align=args.w_align,
-        w_kl_style=getattr(args, "w_kl_style", 0.01),
+        w_kl_style=getattr(args, "w_kl_style", 0.005),
+        w_proto_sep=getattr(args, "w_proto_sep", 0.01),
         img_class_weights=args.img_class_weights,
         pt_class_weights=args.pt_class_weights,
         pt_balance_ratio=args.pt_balance_ratio,
@@ -488,6 +491,7 @@ def run_forward_native(
     batch, extractor, adapter, fusion, device, args, sample: bool,
     roi_labels: torch.Tensor | None = None,
     roi_boxes: torch.Tensor | None = None,
+    img_labels: torch.Tensor | None = None,
     num_samples: int = 1,
 ):
     patches = adapter(
@@ -514,6 +518,7 @@ def run_forward_native(
         quality=patches["s_P"],
         rgb_patches=patches["rgb_patches"],
         roi_labels=roi_labels,
+        img_labels=img_labels,
         roi_boxes=roi_boxes,
         num_samples=num_samples,
         point_feat=patches["point_feat"],
@@ -565,6 +570,7 @@ def train_native_epoch(
             batch, extractor, adapter, fusion, device, args,
             sample=bool(getattr(args, "train_sample", False)),
             roi_labels=batch["roi_label"],
+            img_labels=batch["img_patch_labels"],
             roi_boxes=batch["roi_box"],
         )
         losses = criterion(
