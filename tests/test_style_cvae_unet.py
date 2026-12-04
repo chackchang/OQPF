@@ -99,6 +99,10 @@ class StyleCVAEUNetTest(unittest.TestCase):
                   .weight.grad.abs().sum()), 0.0
         )
         self.assertGreater(
+            float(self.model.style_cvae.prior_encoder.net[0]
+                  .weight.grad.abs().sum()), 0.0
+        )
+        self.assertGreater(
             float(self.model.style_unet.film1.proj.weight.grad.abs().sum()),
             0.0,
         )
