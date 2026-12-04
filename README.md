@@ -219,6 +219,26 @@ plus brightness/contrast/saturation/gamma and 25% grayscale jitter.  The
 blind frame lives outside `waam_r8` (`datasets/test_20261203`) and is used
 only for the final `fi_mode=full` vs `shared` comparison.
 
+## Global boundary-style CVAE branch
+
+`feat/global-style-prob-unet` keeps the token-level gPoE fusion and adds a
+RoI-level `GlobalBoundaryStyleCVAE` plus a FiLM-modulated U-Net image decoder:
+
+- prior encoder: mean+max pooled `F_I`, `Sigma` and `s_hat` statistics;
+- posterior encoder: prior features concatenated with a lightweight one-hot
+  RoI-label encoder (255 is ignored);
+- style KL: posterior aligned to the learned prior, with linear warm-up;
+- decoder: native RoI RGB canvas -> 1x/1/2x/1/4x skips, progressive 1/8x ->
+  1x upsampling, zero-initialized FiLM at every level;
+- inference: `--num-samples K` draws K prior styles and returns
+  `img_probs_mc [B,K,C,H,W]` and `img_uncertainty [B,H,W]`.
+
+Run the CPU unit test with:
+
+```bash
+python -m unittest tests.test_style_cvae_unet -v
+```
+
 ## Credits
 
 Backbones and PFA follow M3DM (Wang et al., CVPR 2023, MIT License). See
