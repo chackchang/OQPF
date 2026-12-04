@@ -14,6 +14,7 @@ roi_mode: per_instance    # one item per bead; "union" keeps the old behavior
 roi_class: 1              # primary class id used to seed bead instances
 point_include_background: true  # include ROI class-0 points in point CE/Dice
 augment: true             # synchronized 2D/3D geometry + RGB photometric augmentation
+train_sample: false       # stochastic gPoE sampling during training only
 point_norm: axis          # preserve local z instead of isotropic unit-sphere scale
 pt_use_fused: true        # point head residual: gamma * LN(F_P)
 pt_balance_ratio: 2.0     # point common:rare = 2:1

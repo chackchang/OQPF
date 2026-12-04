@@ -112,6 +112,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--augment", action=argparse.BooleanOptionalAction,
                    default=True,
                    help="synchronized 2D/3D geometry + RGB photometric augment")
+    p.add_argument("--train-sample", action=argparse.BooleanOptionalAction,
+                   default=False,
+                   help="use stochastic gPoE sampling during training only")
     p.add_argument("--train-split", default="train", type=str)
     p.add_argument("--val-split", default="val", type=str,
                    help="set to an empty string to skip validation")
@@ -538,7 +541,8 @@ def train_native_epoch(
         batch = move_native(raw_batch, device)
         _check_native_labels(batch, args.num_classes)
         out, patches = run_forward_native(
-            batch, extractor, adapter, fusion, device, args, sample=False
+            batch, extractor, adapter, fusion, device, args,
+            sample=bool(getattr(args, "train_sample", False)),
         )
         losses = criterion(
             out,
