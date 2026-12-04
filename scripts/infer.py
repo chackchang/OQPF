@@ -515,7 +515,7 @@ def _run_native_roi(
             defect = patch >= 2
             patch[defect] = npatch[defect]
 
-    return box, pred, conf_map, w_p
+    return box, pred, conf_map, w_p, np.asarray(coords)
 
 
 def _native_infer(
@@ -599,7 +599,7 @@ def _native_infer(
         )
         if res is None:
             continue
-        box, pred_dense, conf_dense, w_p = res
+        box, pred_dense, conf_dense, w_p, coords_used = res
         y0, x0, bh, bw = [int(v) for v in box]
         rh, rw = bh * p, bw * p
         canvas[y0 * p:y0 * p + rh, x0 * p:x0 * p + rw] = (
@@ -608,7 +608,7 @@ def _native_infer(
         conf_canvas[y0 * p:y0 * p + rh, x0 * p:x0 * p + rw] = (
             conf_dense[:rh, :rw]
         )
-        for k, (gy, gx) in enumerate(np.asarray(coords, dtype=np.int64)):
+        for k, (gy, gx) in enumerate(np.asarray(coords_used, dtype=np.int64)):
             wp_canvas[gy * p:(gy + 1) * p, gx * p:(gx + 1) * p] = w_p[k]
         n_done += 1
 
