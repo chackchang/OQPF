@@ -387,6 +387,7 @@ def _run_native_roi(
     rgb, meta, model_args, device, adapter, fusion, p,
     defect_conf_thresh: float = 0.75,
     require_pt_confirm: bool = True,
+    num_samples: int = 1,
 ):
     from dataset.native_roi import points_to_tokens
 
@@ -442,7 +443,7 @@ def _run_native_roi(
         pt_geom_tokens=patches_out["pt_geom_tokens"],
         quality=patches_out["s_P"],
         rgb_patches=patches_out["rgb_patches"],
-        num_samples=int(getattr(cli, "num_samples", 1)),
+        num_samples=int(num_samples),
         point_feat=patches_out["point_feat"],
         point_xyz=patches_out["point_xyz"],
         point_geom=patches_out["point_geom"],
@@ -600,6 +601,7 @@ def _native_infer(
             require_pt_confirm=bool(
                 getattr(cli, "require_pt_confirm", True)
             ),
+            num_samples=int(getattr(cli, "num_samples", 1)),
         )
         if res is None:
             continue
