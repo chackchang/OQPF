@@ -174,7 +174,9 @@ See [`docs/OQPF.md`](docs/OQPF.md) for the data flow and known caveats.
   index. Point features are aggregated per token; tokens without points get
   zero point features and `T_P = 0` in gPoE.
 - **local context**: separate sparse radii for RGB and point tokens
-  (`local_radius_rgb: 1`, `local_radius_point: 2`); point `r_P/s_P` is
+  (`local_radius_rgb: 2`, `local_radius_point: 2`); the RGB stream also
+  passes through a zero-initialized 3x3/dilation-2 and 3x3/dilation-4 context
+  neck (effective 72x72 px) before the shared/private split. Point `r_P/s_P` is
   computed over a `quality_radius: 1` (3x3 token) neighbourhood so a sparse
   8x8 token is not plane-fitted from only 3 points.
 - **image head**: predicts 64 pixel logits per token, directly reshaping to
@@ -192,6 +194,30 @@ python scripts/build_aligned_sample.py \
   --calib alignment_test/calib.npz --calib-map alignment_test/calib_map.npy \
   --out-dir datasets/waam_official/train/frame_0001
 ```
+
+## R8 acceptance training
+
+`scripts/build_board_dataset.py` re-splits a native manifest strictly by
+workpiece board.  The acceptance run holds out the entire fifth board:
+
+```bash
+python scripts/build_board_dataset.py \
+  --src datasets/waam_batch2 \
+  --manifest datasets/waam_batch2/split_manifest.json \
+  --out datasets/waam_r8 \
+  --val-board 第五块板标注 --mode hardlink
+
+python scripts/train.py --config configs/oqpf.yaml \
+  --data-root datasets/waam_r8 --train-split train --val-split val \
+  --epochs 60 --seed 2026 --augment \
+  --out-dir checkpoints/oqpf_r8_acceptance
+```
+
+Training uses synchronized `0/90/180/270` rotation and flips for RGB,
+labels, token coordinates, point UV/token indices and point xy (z is kept),
+plus brightness/contrast/saturation/gamma and 25% grayscale jitter.  The
+blind frame lives outside `waam_r8` (`datasets/test_20261203`) and is used
+only for the final `fi_mode=full` vs `shared` comparison.
 
 ## Credits
 
