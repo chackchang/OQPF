@@ -304,6 +304,8 @@ def save_checkpoint(
     }
     if extractor.finetune_point_blocks > 0:
         ckpt["point_backbone"] = extractor.backbone.xyz_backbone.state_dict()
+    if extractor.finetune_rgb_blocks > 0:
+        ckpt["rgb_backbone"] = extractor.backbone.rgb_backbone.state_dict()
     ckpt["adapter"] = {
         k: v for k, v in adapter.state_dict().items()
         if not k.startswith("features.")
@@ -335,6 +337,13 @@ def load_checkpoint(
         )
         if missing or unexpected:
             print(f"[resume] point backbone: missing={len(missing)} "
+                  f"unexpected={len(unexpected)}")
+    if "rgb_backbone" in ckpt:
+        missing, unexpected = extractor.backbone.rgb_backbone.load_state_dict(
+            ckpt["rgb_backbone"], strict=False
+        )
+        if missing or unexpected:
+            print(f"[resume] rgb backbone: missing={len(missing)} "
                   f"unexpected={len(unexpected)}")
     if adapter is not None and "adapter" in ckpt:
         adapter.load_state_dict(ckpt["adapter"], strict=False)
