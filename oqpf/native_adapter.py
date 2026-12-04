@@ -295,6 +295,7 @@ class NativeAdapter(nn.Module):
         return {
             "rgb_tokens": rgb_tokens,
             "pt_tokens": pt_tokens,
+            "rgb_patches": rgb_patches,
             "pt_geom_tokens": pt_geom_tokens,
             "token_mask": token_mask,
             "patch_coords": patch_coords,

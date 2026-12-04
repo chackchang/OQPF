@@ -63,6 +63,8 @@ def build_parser() -> argparse.ArgumentParser:
                         "head to confirm image defects")
     p.add_argument("--min-defect-area", default=50, type=int,
                    help="remove defect components smaller than this area")
+    p.add_argument("--num-samples", default=1, type=int,
+                   help="prior style samples per ROI (MC uncertainty)")
     p.add_argument("--out-yolo-vis", default="", type=str,
                    help="optional output path: draw YOLO-style boxes with "
                         "mean softmax confidence and gPoE w_P for every "
@@ -439,6 +441,8 @@ def _run_native_roi(
         patches_out["grid_size"],
         pt_geom_tokens=patches_out["pt_geom_tokens"],
         quality=patches_out["s_P"],
+        rgb_patches=patches_out["rgb_patches"],
+        num_samples=int(getattr(cli, "num_samples", 1)),
         point_feat=patches_out["point_feat"],
         point_xyz=patches_out["point_xyz"],
         point_geom=patches_out["point_geom"],

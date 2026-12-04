@@ -38,6 +38,10 @@ finetune_point_stem: false  # also train the mini-PointNet encoder + pos embeddi
 d: 256
 latent: 128
 vae_hidden: 128
+style_dim: 32             # global boundary-style CVAE latent
+w_kl_style: 0.01          # posterior -> prior style KL
+style_kl_warmup: 5        # linear warmup epochs
+num_samples: 1            # prior samples per RoI during validation
 pt_knn: 8                 # neighbours for point feature aggregation
 
 # native token local context (after rgb_proj/pt_proj, before decomposition) ---

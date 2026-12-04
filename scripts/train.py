@@ -150,6 +150,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--d", default=256, type=int)
     p.add_argument("--latent", default=128, type=int)
     p.add_argument("--vae-hidden", default=128, type=int)
+    p.add_argument("--style-dim", default=32, type=int,
+                   help="global boundary-style CVAE latent dimension")
+    p.add_argument("--w-kl-style", default=0.01, type=float,
+                   help="weight for posterior-to-prior style KL")
+    p.add_argument("--style-kl-warmup", default=5, type=int,
+                   help="linear warmup epochs for the style KL term")
+    p.add_argument("--num-samples", default=1, type=int,
+                   help="prior style samples per RoI during validation")
     p.add_argument("--pt-knn", default=8, type=int,
                    help="neighbours for the point kNN feature aggregation")
     # optimisation
@@ -442,6 +450,7 @@ def build_components_native(args, device, meta):
         local_apply_point=args.local_apply_point,
         local_scale_init=args.local_scale_init,
         pt_use_fused=args.pt_use_fused,
+        style_dim=getattr(args, "style_dim", 32),
     ).to(device)
     criterion = TokenOQPFLoss(
         w_seg=args.w_seg,
@@ -451,6 +460,7 @@ def build_components_native(args, device, meta):
         w_quality=args.w_quality,
         w_priv=args.w_priv,
         w_align=args.w_align,
+        w_kl_style=getattr(args, "w_kl_style", 0.01),
         img_class_weights=args.img_class_weights,
         pt_class_weights=args.pt_class_weights,
         pt_balance_ratio=args.pt_balance_ratio,
@@ -475,7 +485,10 @@ def move_native(batch: dict, device: torch.device) -> dict:
 
 
 def run_forward_native(
-    batch, extractor, adapter, fusion, device, args, sample: bool
+    batch, extractor, adapter, fusion, device, args, sample: bool,
+    roi_labels: torch.Tensor | None = None,
+    roi_boxes: torch.Tensor | None = None,
+    num_samples: int = 1,
 ):
     patches = adapter(
         batch["rgb_patches"],
@@ -499,6 +512,10 @@ def run_forward_native(
         patches["grid_size"],
         pt_geom_tokens=patches["pt_geom_tokens"],
         quality=patches["s_P"],
+        rgb_patches=patches["rgb_patches"],
+        roi_labels=roi_labels,
+        roi_boxes=roi_boxes,
+        num_samples=num_samples,
         point_feat=patches["point_feat"],
         point_xyz=patches["point_xyz"],
         point_geom=patches["point_geom"],
@@ -534,6 +551,10 @@ def train_native_epoch(
     running = defaultdict(float)
     steps = 0
     start = time.time()
+    warmup = int(getattr(args, "style_kl_warmup", 0))
+    style_scale = (
+        min(1.0, float(epoch + 1) / max(warmup, 1)) if warmup > 0 else 1.0
+    )
 
     for step, raw_batch in enumerate(loader):
         if args.limit_batches and step >= args.limit_batches:
@@ -543,6 +564,8 @@ def train_native_epoch(
         out, patches = run_forward_native(
             batch, extractor, adapter, fusion, device, args,
             sample=bool(getattr(args, "train_sample", False)),
+            roi_labels=batch["roi_label"],
+            roi_boxes=batch["roi_box"],
         )
         losses = criterion(
             out,
@@ -554,6 +577,7 @@ def train_native_epoch(
             has_point_ctx=out["has_point_ctx"],
             roi_labels=batch["roi_label"],
             roi_boxes=batch["roi_box"],
+            style_kl_scale=style_scale,
         )
         optimizer.zero_grad(set_to_none=True)
         losses["total"].backward()
@@ -598,7 +622,8 @@ def evaluate_native(
         batch = move_native(raw_batch, device)
         _check_native_labels(batch, args.num_classes)
         out, _ = run_forward_native(
-            batch, extractor, adapter, fusion, device, args, sample=False
+            batch, extractor, adapter, fusion, device, args, sample=False,
+            num_samples=int(getattr(args, "num_samples", 1)),
         )
         losses = criterion(
             out,

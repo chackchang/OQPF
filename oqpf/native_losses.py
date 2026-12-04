@@ -107,6 +107,7 @@ class TokenOQPFLoss(nn.Module):
         w_quality: float = 2.0,
         w_priv: float = 1.3e-3,
         w_align: float = 0.05,
+        w_kl_style: float = 0.01,
         img_class_weights: list[float] | None = None,
         pt_class_weights: list[float] | None = None,
         pt_balance_ratio: float = 0.0,
@@ -120,6 +121,7 @@ class TokenOQPFLoss(nn.Module):
         self.w_quality = w_quality
         self.w_priv = w_priv
         self.w_align = w_align
+        self.w_kl_style = float(w_kl_style)
         self.img_class_weights = img_class_weights
         self.pt_class_weights = pt_class_weights
         self.pt_balance_ratio = float(pt_balance_ratio)
@@ -179,6 +181,7 @@ class TokenOQPFLoss(nn.Module):
         has_point_ctx: torch.Tensor | None = None,
         roi_labels: torch.Tensor | None = None,   # [B,H,W], 255 = padding
         roi_boxes: torch.Tensor | None = None,
+        style_kl_scale: float = 1.0,
     ) -> dict[str, torch.Tensor]:
         zero = out["S_I"].sum() * 0.0
         c = out["img_logits"].shape[1]
@@ -312,6 +315,24 @@ class TokenOQPFLoss(nn.Module):
         else:
             loss_align = zero
 
+        loss_kl_style = zero
+        if (
+            self.w_kl_style > 0
+            and out.get("mu_post") is not None
+            and out.get("mu_prior") is not None
+        ):
+            mu_p = out["mu_prior"]
+            lv_p = out["logvar_prior"]
+            mu_q = out["mu_post"]
+            lv_q = out["logvar_post"]
+            loss_kl_style = 0.5 * (
+                lv_p - lv_q
+                + (lv_q.exp() + (mu_q - mu_p).pow(2)) / lv_p.exp().clamp_min(
+                    1e-8
+                )
+                - 1.0
+            ).sum(-1).mean()
+
         total = (
             self.w_seg * loss_seg
             + self.w_seg_shared * loss_seg_shared
@@ -320,6 +341,7 @@ class TokenOQPFLoss(nn.Module):
             + self.w_quality * loss_quality
             + self.w_priv * loss_priv
             + self.w_align * loss_align
+            + self.w_kl_style * float(style_kl_scale) * loss_kl_style
         )
         return {
             "total": total,
@@ -329,6 +351,7 @@ class TokenOQPFLoss(nn.Module):
             "cal_img": cal_img.mean(),
             "cal_pt": cal_pt.mean(),
             "kl": loss_kl,
+            "kl_style": loss_kl_style,
             "quality": loss_quality,
             "priv": loss_priv,
             "align": loss_align,
