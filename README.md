@@ -27,14 +27,24 @@ Each row is `RGB | GT | Prediction | Overlay`.
 
 ![OQ-PF validation point head](docs/results/val_r5_pt_head.webp)
 
+**Validation split — `waam_batch2` token t-SNE (r7_prod)**
+
+![r7 batch2 validation token t-SNE](docs/results/batch2_val_r7_tsne.webp)
+
+*Class-balanced t-SNE of image, point and gPoE-fused token latents on the
+`waam_batch2` validation split (39,633 tokens; 750 class-balanced tokens).
+The fused representation reaches silhouette 0.301 and 10-NN purity 0.862,
+compared with 0.091/0.698 for the image prior and 0.181/0.841 for the point
+prior.*
+
 ## Fusion Strategy Analysis
 
-![Quality-Aware gPoE Dynamic Modulation and Spatial Adaptation](docs/assets/paper_gpoe_proof_r5.webp)
+![Quality-Aware gPoE Dynamic Modulation and Spatial Adaptation](docs/assets/paper_gpoe_proof_batch2_r7_frame0026.webp)
 
-**Architecture Design & Dynamic Modulation Analysis:**
-- **Quality-Conditioned Variance Scaling (Panel A):** Across 9,898 validation foreground tokens, the r5 quality-aware point posterior couples its variance \(\varsigma_P\) to geometric degradation \(s_P\) (\(r = +0.78\), versus \(+0.62\) for the learned-variance baseline), preventing unconstrained variance inflation and keeping uncertainty calibrated in sparse or noisy 3D regions.
-- **Adaptive Cross-Modal Reweighting & Decoupled Private Gating (Panel B):** The quality-conditioned gPoE makes the point weight \(w_P\) strongly anti-correlated with \(s_P\) (\(r = -0.78\), versus \(-0.42\) for the static baseline), smoothly shifting reliance from 3D points toward RGB features as geometric quality degrades. The image-private gate \(g_I\) stays conservative and largely decoupled from \(s_P\) (\(r = -0.14\), versus \(+0.01\) for the baseline), supplying surface texture without amplifying specular highlight artifacts.
-- **Full-Space Posterior Shift & Spatial Adaptation (Panels C–F):** Projected onto the 128-D bimodal disagreement axis, the fused Gaussian posterior sharpens and aligns with the high-precision 3D modality on clean surfaces (Panel C) while broadening its uncertainty bound under degradation (Panel D). Spatial heatmaps on `frame_0028` (Panels E–F) further confirm that r5 dynamically lowers \(w_P\) along specular/sparse bead boundaries (high \(s_P\)), whereas the baseline remains nearly uniform.
+**Architecture Design & Dynamic Modulation Analysis (r7_prod, `waam_batch2` val):**
+- **Quality-Conditioned Variance Scaling (Panel A):** Across 39,524 valid validation foreground tokens, the quality-aware point posterior couples its variance \(\varsigma_P\) to geometric degradation \(s_P\) (\(r = +0.86\)), preventing unconstrained variance inflation and keeping uncertainty calibrated in sparse or noisy 3D regions.
+- **Adaptive Cross-Modal Reweighting & Decoupled Private Gating (Panel B):** The quality-aware gPoE makes the point weight \(w_P\) strongly anti-correlated with \(s_P\) (\(r = -0.87\)), smoothly shifting reliance from 3D points toward RGB features as geometric quality degrades. The image-private gate \(g_I\) stays conservative and largely decoupled from \(s_P\) (\(r = -0.26\)), supplying surface texture without amplifying specular highlight artifacts.
+- **Full-Space Posterior Shift & Spatial Adaptation (Panels C–F):** Projected onto the 128-D bimodal disagreement axis, the fused Gaussian posterior sharpens and aligns with the high-precision 3D modality on a clean token (Panel C, \(s_P=-0.369\)) while broadening its uncertainty bound on a degraded token (Panel D, \(s_P=0.571\), \(w_P=0.411\)). Spatial heatmaps on `frame_0026` (Panels E–F), a bead with four distinct depressions, confirm that the model lowers \(w_P\) in the degraded regions where geometric badness is high.
 
 ## Layout
 
