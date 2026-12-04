@@ -78,6 +78,7 @@ class NativePatchDataset(Dataset):
         roi_mode: str = "per_instance",
         roi_class: int = 1,
         point_include_background: bool = False,
+        augment: bool = False,
     ):
         self.root = Path(root)
         self.point_include_background = bool(point_include_background)
@@ -91,6 +92,8 @@ class NativePatchDataset(Dataset):
         self.seed = int(seed)
         self.roi_mode = str(roi_mode)
         self.roi_class = int(roi_class)
+        self.augment = bool(augment)
+        self._aug_rng = np.random.default_rng(self.seed + 20261203)
 
         if not self.split_dir.is_dir():
             raise FileNotFoundError(f"split directory not found: {self.split_dir}")
@@ -312,12 +315,82 @@ class NativePatchDataset(Dataset):
         if img_label is None:
             img_label = np.zeros((h, w), dtype=np.uint8)
 
-        ys = coords[:, 0] * p
-        xs = coords[:, 1] * p
-        yi = ys[:, None, None] + np.arange(p)[None, :, None]
-        xi = xs[:, None, None] + np.arange(p)[None, None, :]
-        patches = rgb[yi, xi]                         # [N,p,p,3]
-        patch_labels = img_label[yi, xi]              # [N,p,p]
+        # Dense ROI target aligned with the new 2D convolutional image head.
+        y0 = int(coords[:, 0].min())
+        y1 = int(coords[:, 0].max()) + 1
+        x0 = int(coords[:, 1].min())
+        x1 = int(coords[:, 1].max()) + 1
+        gy, gx = h // p, w // p
+
+        full_points = float(meta.get("points", len(tokens["xyz"])))
+        points_per_pixel = full_points / float(max(h * w, 1))
+
+        if self.augment:
+            from dataset.native_augment import (
+                apply_geometric,
+                choose_transform,
+                photometric_jitter,
+            )
+
+            k, flip = choose_transform(
+                self._aug_rng, y1 - y0, x1 - x0, gy, gx, y0, x0
+            )
+            rel = coords - np.asarray([y0, x0], dtype=np.int64)
+            rgb_crop = rgb[y0 * p:y1 * p, x0 * p:x1 * p].copy()
+            label_crop = img_label[y0 * p:y1 * p, x0 * p:x1 * p].copy()
+
+            sel = tokens["point_token"] >= 0
+            uv_local = tokens["uv"][sel] - np.asarray(
+                [x0 * p, y0 * p], dtype=np.float64
+            )
+            rgb_crop, label_crop, rel, uv_local, xyz = apply_geometric(
+                rgb_crop, label_crop, rel, uv_local, tokens["xyz"][sel],
+                p, k, flip,
+            )
+            rgb_crop = photometric_jitter(rgb_crop, self._aug_rng)
+
+            coords = rel + np.asarray([y0, x0], dtype=np.int64)
+            uv = uv_local + np.asarray([x0 * p, y0 * p], dtype=np.float64)
+            labels = tokens["labels"][sel]
+            point_token = points_to_tokens(uv, labels, coords, h, w, p)
+            keep = point_token >= 0
+            xyz = xyz[keep]
+            uv = uv[keep]
+            labels = labels[keep]
+            point_token = point_token[keep]
+
+            ys = rel[:, 0] * p
+            xs = rel[:, 1] * p
+            yi = ys[:, None, None] + np.arange(p)[None, :, None]
+            xi = xs[:, None, None] + np.arange(p)[None, None, :]
+            patches = rgb_crop[yi, xi]                 # [N,p,p,3]
+            patch_labels = label_crop[yi, xi]          # [N,p,p]
+            img_valid = (patch_labels > 0).any(axis=(1, 2))
+            pt_valid = img_valid.copy()
+            roi_box = np.asarray(
+                [y0, x0, rel[:, 0].max() + 1, rel[:, 1].max() + 1],
+                dtype=np.int64,
+            )
+            roi_label = label_crop
+        else:
+            ys = coords[:, 0] * p
+            xs = coords[:, 1] * p
+            yi = ys[:, None, None] + np.arange(p)[None, :, None]
+            xi = xs[:, None, None] + np.arange(p)[None, None, :]
+            patches = rgb[yi, xi]                     # [N,p,p,3]
+            patch_labels = img_label[yi, xi]          # [N,p,p]
+            xyz = tokens["xyz"]
+            uv = tokens["uv"]
+            labels = tokens["labels"]
+            point_token = tokens["point_token"]
+            img_valid = tokens["img_token_valid"]
+            pt_valid = tokens["pt_token_valid"]
+            roi_box = np.asarray(
+                [y0, x0, y1 - y0, x1 - x0], dtype=np.int64
+            )
+            roi_label = img_label[
+                y0 * p:y1 * p, x0 * p:x1 * p
+            ].copy()
 
         x = patches.astype(np.float32) / 255.0
         if self.normalize:
@@ -325,20 +398,11 @@ class NativePatchDataset(Dataset):
         x = np.transpose(x, (0, 3, 1, 2)).copy()
 
         point_valid = (
-            np.ones(len(tokens["labels"]), dtype=bool)
+            np.ones(len(labels), dtype=bool)
             if self.point_include_background
-            else tokens["labels"] > 0
+            else labels > 0
         )
-        full_points = float(meta.get("points", len(tokens["xyz"])))
-        points_per_pixel = full_points / float(max(h * w, 1))
-
-        # Dense ROI target aligned with the new 2D convolutional image head.
-        y0 = int(coords[:, 0].min())
-        y1 = int(coords[:, 0].max()) + 1
-        x0 = int(coords[:, 1].min())
-        x1 = int(coords[:, 1].max()) + 1
-        roi_box = np.asarray([y0, x0, y1 - y0, x1 - x0], dtype=np.int64)
-        roi_label = img_label[y0 * p:y1 * p, x0 * p:x1 * p].copy()
+        n = len(coords)
 
         return {
             "roi_box": torch.from_numpy(roi_box),
@@ -349,13 +413,13 @@ class NativePatchDataset(Dataset):
             "img_patch_labels": torch.from_numpy(
                 patch_labels.astype(np.int64)
             ),
-            "img_token_valid": torch.from_numpy(tokens["img_token_valid"]),
-            "pt_token_valid": torch.from_numpy(tokens["pt_token_valid"]),
+            "img_token_valid": torch.from_numpy(img_valid),
+            "pt_token_valid": torch.from_numpy(pt_valid),
             "token_mask": torch.ones(n, dtype=torch.bool),
-            "points": torch.from_numpy(tokens["xyz"]),
-            "point_uv": torch.from_numpy(tokens["uv"].astype(np.float32)),
-            "point_token": torch.from_numpy(tokens["point_token"]),
-            "point_labels": torch.from_numpy(tokens["labels"].astype(np.int64)),
+            "points": torch.from_numpy(xyz.astype(np.float32)),
+            "point_uv": torch.from_numpy(uv.astype(np.float32)),
+            "point_token": torch.from_numpy(point_token),
+            "point_labels": torch.from_numpy(labels.astype(np.int64)),
             "point_valid": torch.from_numpy(point_valid),
             "frame": directory.name,
             "roi_id": -1 if roi_id is None else int(roi_id),
@@ -434,6 +498,7 @@ def build_native_dataset(
     roi_mode: str = "per_instance",
     roi_class: int = 1,
     point_include_background: bool = False,
+    augment: bool = False,
 ) -> NativePatchDataset:
     return NativePatchDataset(
         root=root,
@@ -447,4 +512,5 @@ def build_native_dataset(
         roi_mode=roi_mode,
         roi_class=roi_class,
         point_include_background=point_include_background,
+        augment=augment,
     )

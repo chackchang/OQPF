@@ -17,6 +17,76 @@ from oqpf.local_mix import SparseLocalMix
 from oqpf.vae import SharedPrivateVAE
 
 
+class DilatedRGBContextNeck(nn.Module):
+    """Multi-scale dilated context on the sparse RGB token grid.
+
+    The two branches expand the effective receptive field from 3x3 tokens
+    (24x24 px) to 5x5 and 9x9 tokens (40x40 and 72x72 px).  The residual is
+    zero-initialized so a checkpoint trained without this neck is unchanged
+    at initialization.
+    """
+
+    def __init__(self, dim: int, groups: int = 8):
+        super().__init__()
+        hidden = max(dim // 2, 1)
+        gn = groups if hidden % groups == 0 else 1
+        self.branch_d2 = nn.Sequential(
+            nn.Conv2d(dim, hidden, 3, padding=2, dilation=2, bias=False),
+            nn.GroupNorm(gn, hidden),
+            nn.GELU(),
+        )
+        self.branch_d4 = nn.Sequential(
+            nn.Conv2d(dim, hidden, 3, padding=4, dilation=4, bias=False),
+            nn.GroupNorm(gn, hidden),
+            nn.GELU(),
+        )
+        self.fuse = nn.Sequential(
+            nn.Conv2d(dim, dim, 1, bias=False),
+            nn.GroupNorm(groups, dim),
+            nn.GELU(),
+            nn.Conv2d(dim, dim, 1),
+        )
+        with torch.no_grad():
+            self.fuse[-1].weight.zero_()
+            self.fuse[-1].bias.zero_()
+
+    def forward(
+        self,
+        x: torch.Tensor,                 # [B,N,D]
+        coords: torch.Tensor,            # [B,N,2] global (gy,gx)
+        token_mask: torch.Tensor,        # [B,N]
+        grid_size: tuple[int, int],
+    ) -> torch.Tensor:
+        b, _, dim = x.shape
+        gy, gx = int(grid_size[0]), int(grid_size[1])
+        coords = coords.to(torch.long)
+        out = x.clone()
+        for bi in range(b):
+            valid = token_mask[bi].bool()
+            valid = valid & (coords[bi, :, 0] >= 0) & (
+                coords[bi, :, 0] < gy
+            ) & (coords[bi, :, 1] >= 0) & (coords[bi, :, 1] < gx)
+            if not bool(valid.any()):
+                continue
+            c = coords[bi][valid]
+            y0, x0 = int(c[:, 0].min()), int(c[:, 1].min())
+            y1 = int(c[:, 0].max()) + 1
+            x1 = int(c[:, 1].max()) + 1
+            rel = c - c.new_tensor([y0, x0])
+            crop = x.new_zeros((dim, y1 - y0, x1 - x0))
+            crop[:, rel[:, 0], rel[:, 1]] = x[bi][valid].transpose(0, 1)
+            ctx = torch.cat(
+                [self.branch_d2(crop.unsqueeze(0)),
+                 self.branch_d4(crop.unsqueeze(0))],
+                dim=1,
+            )
+            ctx = self.fuse(ctx)[0]
+            out[bi, valid] = out[bi, valid] + ctx[
+                :, rel[:, 0], rel[:, 1]
+            ].transpose(0, 1)
+        return out * token_mask.unsqueeze(-1).to(out.dtype)
+
+
 class TokenOQPFFusionBlock(nn.Module):
     def __init__(
         self,
@@ -44,6 +114,7 @@ class TokenOQPFFusionBlock(nn.Module):
         self.num_classes = num_classes
         self.patch_size = int(patch_size)
         self.pt_mod_drop_prob = float(pt_mod_drop_prob)
+        groups = 8 if d % 8 == 0 else 1
 
         self.rgb_proj = nn.Linear(rgb_dim, d)
         self.pt_proj = nn.Linear(pt_dim, d)
@@ -83,13 +154,13 @@ class TokenOQPFFusionBlock(nn.Module):
             SparseLocalMix(d, r_pt, local_mode, local_scale_init)
             if r_pt > 0 and local_apply_point else None
         )
+        self.rgb_context_neck = DilatedRGBContextNeck(d, groups=groups)
 
         out_pixels = self.patch_size * self.patch_size
         self.c_hr = 32
         # 2D ROI decoder: scatter valid tokens back to the patch grid, crop the
         # ROI bbox, mix neighbouring patches, then PixelShuffle x8.  The
         # pre-classification high-resolution map is also used by the point head.
-        groups = 8 if d % 8 == 0 else 1
         self.img_decoder = nn.Sequential(
             nn.Conv2d(d, d, 3, padding=1),
             nn.GroupNorm(groups, d),
@@ -175,6 +246,9 @@ class TokenOQPFFusionBlock(nn.Module):
             x_rgb, _ = self.local_rgb(
                 x_rgb, patch_coords, token_mask, grid_size
             )
+        x_rgb = self.rgb_context_neck(
+            x_rgb, patch_coords, token_mask, grid_size
+        )
 
         x_pt = self.pt_proj(pt_tokens)
         if pt_geom_tokens is not None:

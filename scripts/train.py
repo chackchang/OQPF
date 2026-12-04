@@ -92,7 +92,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="rare classes used by point-level balanced sampling")
     p.add_argument("--local-radius", default=1, type=int,
                    help="fallback native token local context radius")
-    p.add_argument("--local-radius-rgb", default=1, type=int,
+    p.add_argument("--local-radius-rgb", default=2, type=int,
                    help="RGB token local context radius; 0 disables")
     p.add_argument("--local-radius-point", default=2, type=int,
                    help="point token local context radius (2 -> 5x5)")
@@ -109,6 +109,9 @@ def build_parser() -> argparse.ArgumentParser:
                    action="store_false")
     p.add_argument("--local-scale-init", default=0.1, type=float)
     p.add_argument("--data-root", default=None, type=str)
+    p.add_argument("--augment", action=argparse.BooleanOptionalAction,
+                   default=True,
+                   help="synchronized 2D/3D geometry + RGB photometric augment")
     p.add_argument("--train-split", default="train", type=str)
     p.add_argument("--val-split", default="val", type=str,
                    help="set to an empty string to skip validation")
@@ -297,12 +300,25 @@ def load_checkpoint(
     # Keep them out of the strict load and report what was ignored.
     state = ckpt["fusion"]
     model_keys = set(fusion.state_dict().keys())
-    filtered = {k: v for k, v in state.items() if k in model_keys}
+    model_state = fusion.state_dict()
+    filtered = {}
+    shape_skipped = []
+    for k, v in state.items():
+        if k not in model_keys:
+            continue
+        if tuple(v.shape) != tuple(model_state[k].shape):
+            shape_skipped.append(k)
+            continue
+        filtered[k] = v
     dropped = sorted(set(state) - model_keys)
     missing, unexpected = fusion.load_state_dict(filtered, strict=False)
     if dropped:
         print(f"[resume] fusion: ignored {len(dropped)} removed-branch keys "
               f"({', '.join(dropped[:4])}{'...' if len(dropped) > 4 else ''})")
+    if shape_skipped:
+        print(f"[resume] fusion: skipped {len(shape_skipped)} shape-mismatched "
+              f"keys ({', '.join(shape_skipped[:4])}"
+              f"{'...' if len(shape_skipped) > 4 else ''})")
     if missing or unexpected:
         print(f"[resume] fusion: missing={len(missing)} "
               f"unexpected={len(unexpected)}")
@@ -337,6 +353,7 @@ def build_native_loaders(args):
         roi_mode=args.roi_mode,
         roi_class=args.roi_class,
         point_include_background=args.point_include_background,
+        augment=bool(args.augment),
     )
     train_loader = DataLoader(
         train_set,
