@@ -31,6 +31,7 @@ group_size: 128
 num_group: 1024
 finetune_point_blocks: 2  # last N point-transformer blocks; 0 = fully frozen
 finetune_point_stem: false  # also train the mini-PointNet encoder + pos embedding
+finetune_rgb_blocks: 2    # last N DINO blocks + final norm; 0 = fully frozen
 
 # fusion ---------------------------------------------------------------------
 d: 256
@@ -52,6 +53,7 @@ local_scale_init: 0.1
 epochs: 30
 lr: 1.0e-3                # fusion learning rate
 point_lr: 1.0e-4          # fine-tuned point backbone learning rate
+rgb_lr: 0.0               # DINO fine-tune LR; 0 = 0.1 * lr
 weight_decay: 0.01
 grad_clip: 1.0
 
@@ -63,7 +65,13 @@ w_kl: 0.0001              # weak KL: do not pin Sigma_I / sigma_P near 1
 w_quality: 2.0            # fit s_hat to the observed point quality (own +
                           # weak 1.2 target on context-only tokens)
 w_priv: 0.0013            # +30%: stronger shared/private decorrelation
-w_align: 0.05             # latent-mean alignment only (no sigma matching)
+w_align: 0.05             # legacy field; superseded by the quality-gated distill
+w_quality_img: 0.5        # image s_I prediction MSE
+w_supcon_img: 0.1         # token-level supervised contrastive loss on mu_I
+w_distill_img: 0.1        # quality-gated mu_I <- mu_P distillation
+supcon_temp: 0.1
+distill_s_p_thresh: 0.2
+supcon_min_tokens: 8
 
 # class imbalance (class ids: 0 bg, 1 bead, 2 depression, 3 spatter, 4 lack-of-fusion)
 # frame_0019 is now the validation frame and contains class 4, so all rare

@@ -195,6 +195,10 @@ def _collect_frame(dataset, frame_items, device, extractor, adapter, fusion,
                 "roi_id": int(batch["roi_ids"][0]),
                 "N": N,
             })
+            for key in ("s_I", "s_I_hat"):
+                value = out.get(key)
+                if value is not None:
+                    recs[-1][key] = value[0].cpu().numpy()
     return recs
 
 

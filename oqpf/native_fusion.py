@@ -36,12 +36,14 @@ class TokenOQPFFusionBlock(nn.Module):
         local_apply_point: bool = True,
         local_scale_init: float = 0.1,
         pt_use_fused: bool = True,
+        sample: bool = False,
     ):
         super().__init__()
         self.d = d
         self.latent = latent
         self.num_classes = num_classes
         self.patch_size = int(patch_size)
+        self.sample = bool(sample)
 
         self.rgb_proj = nn.Linear(rgb_dim, d)
         self.pt_proj = nn.Linear(pt_dim, d)
@@ -155,13 +157,14 @@ class TokenOQPFFusionBlock(nn.Module):
         grid_size: tuple[int, int],
         pt_geom_tokens: torch.Tensor | None = None,  # [B,N,20]
         quality: torch.Tensor | None = None,  # [B,N,1]
+        s_I: torch.Tensor | None = None,       # [B,N,1]
         point_feat: list | None = None,
         point_xyz: list | None = None,
         point_geom: list | None = None,
         point_uv: list | None = None,
         point_token: list | None = None,
         point_valid: list | None = None,
-        sample: bool = True,
+        sample: bool = False,
         fi_mode: str = "full",
     ) -> dict:
         b, n, _ = rgb_tokens.shape
@@ -192,6 +195,7 @@ class TokenOQPFFusionBlock(nn.Module):
         vae_out = self.vae(
             S_I, S_P, x_pt,
             has_point=has_point, has_point_ctx=has_point_ctx,
+            s_I=s_I,
         )
         mu_I, Sigma_I = vae_out["mu_I"], vae_out["Sigma_I"]
         mu_P, varsigma_P = vae_out["mu_P"], vae_out["varsigma_P"]
@@ -215,6 +219,7 @@ class TokenOQPFFusionBlock(nn.Module):
         Sigma = 1.0 / Lambda
         # Inference never samples: eval() forces the deterministic mean even
         # if a caller forgets to pass sample=False.
+        sample = bool(sample or self.sample)
         if sample and self.training:
             h = mu + Sigma.sqrt() * torch.randn_like(Sigma)
         else:
@@ -400,6 +405,8 @@ class TokenOQPFFusionBlock(nn.Module):
             "rec_I": vae_out["rec_I"],
             "rec_P": vae_out["rec_P"],
             "s_hat": s_hat,
+            "s_I": s_I,
+            "s_I_hat": vae_out["s_I_hat"],
             "s_P": s_P,
             "r_P": None,
             "token_mask": token_mask,

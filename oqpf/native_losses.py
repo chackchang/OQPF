@@ -88,6 +88,60 @@ def _select(x: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
     return flat[keep]
 
 
+def _token_labels_from_patches(
+    img_labels: torch.Tensor, token_mask: torch.Tensor, num_classes: int
+) -> torch.Tensor:
+    """Majority-vote patch labels to a token label; ignore 255/padding."""
+    b, n = img_labels.shape[:2]
+    flat = img_labels.reshape(b, n, -1)
+    valid = flat != 255
+    onehot = F.one_hot(
+        flat.clamp(0, num_classes - 1), num_classes
+    ).to(torch.float32)
+    counts = (onehot * valid.unsqueeze(-1)).sum(dim=-1)
+    has_label = valid.any(dim=-1)
+    labels = counts.argmax(dim=-1)
+    return labels.masked_fill(~has_label | ~token_mask.bool(), -1)
+
+
+def _supcon_loss(
+    features: torch.Tensor,
+    labels: torch.Tensor,
+    mask: torch.Tensor,
+    class_weights: torch.Tensor | None,
+    temperature: float,
+    min_tokens: int,
+) -> torch.Tensor:
+    keep = mask.reshape(-1).bool()
+    z = features.reshape(-1, features.shape[-1])[keep]
+    y = labels.reshape(-1)[keep]
+    n = z.shape[0]
+    if n < max(2, int(min_tokens)):
+        return features.sum() * 0.0
+    z = F.normalize(z, dim=-1)
+    logits = z @ z.t() / max(float(temperature), 1e-6)
+    logits = logits - logits.max(dim=1, keepdim=True).values.detach()
+    exp = logits.exp()
+    eye = torch.eye(n, dtype=torch.bool, device=z.device)
+    positive = (y[:, None] == y[None, :]) & ~eye
+    positive_count = positive.sum(dim=1)
+    valid = positive_count > 0
+    if not bool(valid.any()):
+        return features.sum() * 0.0
+    log_prob = logits - exp.sum(dim=1, keepdim=True).log()
+    per_anchor = -(log_prob * positive).sum(dim=1) / positive_count.clamp_min(1)
+    if class_weights is not None:
+        w = class_weights.to(y.device, dtype=per_anchor.dtype)[y]
+    else:
+        _, inverse = torch.unique(y, return_inverse=True)
+        counts = torch.bincount(inverse).to(per_anchor.dtype)
+        w = (counts.sum() / counts.clamp_min(1.0))[inverse]
+    return (
+        (per_anchor[valid] * w[valid]).sum()
+        / w[valid].sum().clamp_min(1e-6)
+    )
+
+
 def _decor(s: torch.Tensor, p: torch.Tensor) -> torch.Tensor:
     if s.shape[0] <= 1:
         return s.sum() * 0.0
@@ -107,6 +161,12 @@ class TokenOQPFLoss(nn.Module):
         w_quality: float = 2.0,
         w_priv: float = 1.3e-3,
         w_align: float = 0.05,
+        w_quality_img: float = 0.5,
+        w_supcon_img: float = 0.1,
+        w_distill_img: float = 0.1,
+        supcon_temp: float = 0.1,
+        distill_s_p_thresh: float = 0.2,
+        supcon_min_tokens: int = 8,
         img_class_weights: list[float] | None = None,
         pt_class_weights: list[float] | None = None,
         pt_balance_ratio: float = 0.0,
@@ -120,6 +180,12 @@ class TokenOQPFLoss(nn.Module):
         self.w_quality = w_quality
         self.w_priv = w_priv
         self.w_align = w_align
+        self.w_quality_img = w_quality_img
+        self.w_supcon_img = w_supcon_img
+        self.w_distill_img = w_distill_img
+        self.supcon_temp = float(supcon_temp)
+        self.distill_s_p_thresh = float(distill_s_p_thresh)
+        self.supcon_min_tokens = int(supcon_min_tokens)
         self.img_class_weights = img_class_weights
         self.pt_class_weights = pt_class_weights
         self.pt_balance_ratio = float(pt_balance_ratio)
@@ -302,15 +368,41 @@ class TokenOQPFLoss(nn.Module):
         P_I = _select(out["P_I"], token_mask)
         loss_priv = _decor(S_I, P_I)
 
-        mu_I = _select(out["mu_I"], has_point_ctx)
-        mu_P = _select(out["mu_P"], has_point_ctx)
-        if mu_I.shape[0] > 1:
-            # Align the latent means only.  The old symmetric KL also forced
-            # sigma_P == sigma_I, which pinned w_P near 0.5 and removed the
-            # quality-driven fusion signal.
-            loss_align = (mu_I - mu_P).pow(2).mean()
+        token_labels = _token_labels_from_patches(
+            img_labels, token_mask, c
+        )
+        if out.get("s_I") is not None and out.get("s_I_hat") is not None:
+            loss_quality_img = _weighted_mean(
+                (out["s_I_hat"] - out["s_I"].detach()).pow(2).squeeze(-1),
+                w_img,
+            )
         else:
-            loss_align = zero
+            loss_quality_img = zero
+
+        supcon_mask = token_mask.bool() & (token_labels >= 0)
+        loss_supcon_img = _supcon_loss(
+            out["mu_I"], token_labels, supcon_mask, w_img_cls,
+            self.supcon_temp, self.supcon_min_tokens,
+        )
+
+        distill_mask = token_mask.bool() & has_point.bool()
+        if out.get("s_P") is not None:
+            distill_mask = distill_mask & (
+                out["s_P"].squeeze(-1) < self.distill_s_p_thresh
+            )
+        distilled_I = _select(out["mu_I"], distill_mask)
+        distilled_P = _select(out["mu_P"], distill_mask)
+        if distilled_I.shape[0] > 1:
+            loss_distill_img = (
+                1.0
+                - F.cosine_similarity(
+                    F.normalize(distilled_I, dim=-1),
+                    F.normalize(distilled_P.detach(), dim=-1),
+                    dim=-1,
+                )
+            ).mean()
+        else:
+            loss_distill_img = zero
 
         total = (
             self.w_seg * loss_seg
@@ -318,8 +410,10 @@ class TokenOQPFLoss(nn.Module):
             + self.w_cal * loss_cal
             + self.w_kl * loss_kl
             + self.w_quality * loss_quality
+            + self.w_quality_img * loss_quality_img
+            + self.w_supcon_img * loss_supcon_img
+            + self.w_distill_img * loss_distill_img
             + self.w_priv * loss_priv
-            + self.w_align * loss_align
         )
         return {
             "total": total,
@@ -330,6 +424,8 @@ class TokenOQPFLoss(nn.Module):
             "cal_pt": cal_pt.mean(),
             "kl": loss_kl,
             "quality": loss_quality,
+            "quality_img": loss_quality_img,
+            "supcon_img": loss_supcon_img,
+            "distill_img": loss_distill_img,
             "priv": loss_priv,
-            "align": loss_align,
         }

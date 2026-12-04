@@ -15,7 +15,9 @@ bookkeeping (coreset, anomaly score maps, DLF hooks) is not included.
 
 Fine-tuning
 -----------
-The RGB backbone is always frozen. The point backbone is frozen except its last
+The RGB backbone is frozen except its last `finetune_rgb_blocks`
+transformer blocks (and the final LayerNorm); set it to 0 for M3DM's fully
+frozen feature extraction. The point backbone is frozen except its last
 `finetune_point_blocks` transformer blocks (and the final LayerNorm), so that
 `L_quality` / `L_seg` can shape the point features that predict local
 observation quality. Set `finetune_point_blocks=0` to reproduce M3DM's fully
@@ -57,6 +59,7 @@ class PatchFeatureExtractor(torch.nn.Module):
         point_pretrained: bool = True,
         finetune_point_blocks: int = 2,
         finetune_point_stem: bool = False,
+        finetune_rgb_blocks: int = 2,
     ):
         super().__init__()
         self.device = device
@@ -80,6 +83,8 @@ class PatchFeatureExtractor(torch.nn.Module):
         self.finetune_point_blocks = 0
         self.finetune_point_stem = False
         self.set_point_finetune(finetune_point_blocks, finetune_point_stem)
+        self.finetune_rgb_blocks = 0
+        self.set_rgb_finetune(finetune_rgb_blocks)
 
         if not point_pretrained:
             n_blocks = len(self.backbone.xyz_backbone.blocks.blocks)
@@ -131,11 +136,45 @@ class PatchFeatureExtractor(torch.nn.Module):
                     param.requires_grad_(True)
         self.finetune_point_blocks = n_blocks
 
+    def set_rgb_finetune(self, n_blocks: int) -> None:
+        """Freeze the RGB backbone except its last ``n_blocks`` blocks.
+
+        The final LayerNorm is kept trainable together with the selected
+        transformer blocks; patch embedding and positional encoding stay
+        frozen. ``n_blocks=0`` restores the fully frozen backbone.
+        """
+        rgb = self.backbone.rgb_backbone
+        for param in rgb.parameters():
+            param.requires_grad_(False)
+
+        n_blocks = max(0, int(n_blocks))
+        blocks = getattr(rgb, "blocks", None)
+        if n_blocks == 0 or blocks is None:
+            self.finetune_rgb_blocks = 0
+            return
+
+        n_blocks = min(n_blocks, len(blocks))
+        for block in blocks[-n_blocks:]:
+            for param in block.parameters():
+                param.requires_grad_(True)
+        norm = getattr(rgb, "norm", None)
+        if isinstance(norm, torch.nn.Module):
+            for param in norm.parameters():
+                param.requires_grad_(True)
+        self.finetune_rgb_blocks = n_blocks
+
     def train(self, mode: bool = True) -> "PatchFeatureExtractor":
         super().train(mode)
         # Frozen parts keep eval semantics: BatchNorm statistics must not drift
-        # and DropPath must not randomise frozen point features.
-        self.backbone.rgb_backbone.eval()
+        # and DropPath must not randomise frozen features.
+        rgb = self.backbone.rgb_backbone
+        if self.finetune_rgb_blocks == 0:
+            rgb.eval()
+        else:
+            rgb.eval()
+            for block in rgb.blocks[-self.finetune_rgb_blocks:]:
+                block.train(mode)
+            rgb.norm.train(mode)
         point = self.backbone.xyz_backbone
         if not self.finetune_point_stem:
             point.encoder.eval()
@@ -156,11 +195,17 @@ class PatchFeatureExtractor(torch.nn.Module):
         rgb = rgb.to(self.device)
         xyz = xyz.to(self.device)
         train_point = self.finetune_point_blocks > 0
+        train_rgb = self.finetune_rgb_blocks > 0
 
-        with torch.no_grad():
+        if train_rgb:
             rgb_feature_maps = self.backbone.forward_rgb_features(
                 rgb, keep_mask=keep_mask
             )
+        else:
+            with torch.no_grad():
+                rgb_feature_maps = self.backbone.forward_rgb_features(
+                    rgb, keep_mask=keep_mask
+                )
 
         if train_point:
             xyz_feature_maps, center, ori_idx, center_idx = self.backbone.xyz_backbone(xyz)
@@ -176,7 +221,7 @@ class PatchFeatureExtractor(torch.nn.Module):
                     xyz, center.permute(0, 2, 1), xyz_feature_maps
                 )
 
-        if not train_point:
+        if not train_point and not train_rgb:
             rgb_feature_maps = rgb_feature_maps.cpu()
             xyz_feature_maps = xyz_feature_maps.cpu()
             interpolated_pc = interpolated_pc.cpu()

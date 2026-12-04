@@ -21,7 +21,10 @@ import torch.nn as nn
 from oqpf.pfa import PatchFeatureExtractor
 from oqpf.point_ops import _knn_indices
 from oqpf.pointnet2_utils import interpolating_points
-from oqpf.quality import observation_quality_from_points
+from oqpf.quality import (
+    observation_quality_from_patches,
+    observation_quality_from_points,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -142,13 +145,25 @@ class NativeAdapter(nn.Module):
     ) -> dict:
         device = rgb_patches.device
         b, n = rgb_patches.shape[:2]
-        with torch.no_grad():
+        image_quality = observation_quality_from_patches(rgb_patches)
+        s_i = image_quality["s_I"]
+
+        train_rgb = int(getattr(self.features, "finetune_rgb_blocks", 0)) > 0
+        if train_rgb:
             rgb_tokens = self.features.backbone.forward_rgb_tokens(
                 rgb_patches,
                 patch_coords,
                 token_mask=token_mask,
                 grid_size=self.grid_size,
             )
+        else:
+            with torch.no_grad():
+                rgb_tokens = self.features.backbone.forward_rgb_tokens(
+                    rgb_patches,
+                    patch_coords,
+                    token_mask=token_mask,
+                    grid_size=self.grid_size,
+                )
 
         pt_tokens = rgb_tokens.new_zeros((b, n, 1152))
         pt_geom_tokens = rgb_tokens.new_zeros((b, n, 20))
@@ -304,6 +319,7 @@ class NativeAdapter(nn.Module):
             "pt_token_valid": pt_token_valid,
             "r_P": r_p,
             "s_P": s_p,
+            "s_I": s_i,
             "point_feat": point_feat_list,
             "point_xyz": point_xyz_list,
             "point_geom": point_geom_list,
