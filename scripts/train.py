@@ -140,8 +140,6 @@ def build_parser() -> argparse.ArgumentParser:
                    help="last N point-transformer blocks are trainable; 0 = frozen")
     p.add_argument("--finetune-point-stem", action="store_true",
                    help="also train the mini-PointNet encoder and positional embedding")
-    p.add_argument("--finetune-rgb-blocks", default=2, type=int,
-                   help="last N DINO blocks (plus final norm) are trainable; 0 = frozen")
     # fusion
     p.add_argument("--d", default=256, type=int)
     p.add_argument("--latent", default=128, type=int)
@@ -152,8 +150,6 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--epochs", default=100, type=int)
     p.add_argument("--lr", default=1e-3, type=float)
     p.add_argument("--point-lr", default=1e-5, type=float)
-    p.add_argument("--rgb-lr", default=0.0, type=float,
-                   help="DINO fine-tune LR; 0 = 0.1 * --lr")
     p.add_argument("--weight-decay", default=0.01, type=float)
     p.add_argument("--grad-clip", default=1.0, type=float)
     # loss weights
@@ -164,15 +160,6 @@ def build_parser() -> argparse.ArgumentParser:
                    help="weight of the shared-feature VAE reconstruction")
     p.add_argument("--w-kl", default=0.01, type=float)
     p.add_argument("--w-quality", default=1.0, type=float)
-    p.add_argument("--w-quality-img", default=0.5, type=float,
-                   help="MSE between image quality prediction and s_I")
-    p.add_argument("--w-supcon-img", default=0.1, type=float,
-                   help="token-level supervised contrastive loss on mu_I")
-    p.add_argument("--w-distill-img", default=0.1, type=float,
-                   help="quality-gated image<-point latent distillation")
-    p.add_argument("--supcon-temp", default=0.1, type=float)
-    p.add_argument("--distill-s-p-thresh", default=0.2, type=float)
-    p.add_argument("--supcon-min-tokens", default=8, type=int)
     p.add_argument("--w-priv", default=1e-3, type=float)
     p.add_argument("--w-align", default=0.002, type=float)
     p.add_argument("--img-class-weights", nargs="+", type=float, default=None,
@@ -240,16 +227,6 @@ def build_optimizer(extractor, adapter, fusion, args: argparse.Namespace):
     if point_params:
         groups.append({"params": point_params, "lr": args.point_lr})
 
-    rgb_params = [
-        p for p in extractor.backbone.rgb_backbone.parameters()
-        if p.requires_grad
-    ]
-    if rgb_params:
-        rgb_lr = float(getattr(args, "rgb_lr", 0.0) or 0.0)
-        if rgb_lr <= 0:
-            rgb_lr = args.lr * 0.1
-        groups.append({"params": rgb_params, "lr": rgb_lr})
-
     return torch.optim.AdamW(groups, weight_decay=args.weight_decay)
 
 
@@ -304,8 +281,6 @@ def save_checkpoint(
     }
     if extractor.finetune_point_blocks > 0:
         ckpt["point_backbone"] = extractor.backbone.xyz_backbone.state_dict()
-    if extractor.finetune_rgb_blocks > 0:
-        ckpt["rgb_backbone"] = extractor.backbone.rgb_backbone.state_dict()
     ckpt["adapter"] = {
         k: v for k, v in adapter.state_dict().items()
         if not k.startswith("features.")
@@ -337,13 +312,6 @@ def load_checkpoint(
         )
         if missing or unexpected:
             print(f"[resume] point backbone: missing={len(missing)} "
-                  f"unexpected={len(unexpected)}")
-    if "rgb_backbone" in ckpt:
-        missing, unexpected = extractor.backbone.rgb_backbone.load_state_dict(
-            ckpt["rgb_backbone"], strict=False
-        )
-        if missing or unexpected:
-            print(f"[resume] rgb backbone: missing={len(missing)} "
                   f"unexpected={len(unexpected)}")
     if adapter is not None and "adapter" in ckpt:
         adapter.load_state_dict(ckpt["adapter"], strict=False)
@@ -427,7 +395,6 @@ def build_components_native(args, device, meta):
         point_pretrained=args.point_pretrained,
         finetune_point_blocks=args.finetune_point_blocks,
         finetune_point_stem=args.finetune_point_stem,
-        finetune_rgb_blocks=args.finetune_rgb_blocks,
     ).to(device)
 
     grid_size = tuple(int(v) for v in meta["grid"])
@@ -464,12 +431,6 @@ def build_components_native(args, device, meta):
         w_quality=args.w_quality,
         w_priv=args.w_priv,
         w_align=args.w_align,
-        w_quality_img=args.w_quality_img,
-        w_supcon_img=args.w_supcon_img,
-        w_distill_img=args.w_distill_img,
-        supcon_temp=args.supcon_temp,
-        distill_s_p_thresh=args.distill_s_p_thresh,
-        supcon_min_tokens=args.supcon_min_tokens,
         img_class_weights=args.img_class_weights,
         pt_class_weights=args.pt_class_weights,
         pt_balance_ratio=args.pt_balance_ratio,
@@ -494,7 +455,7 @@ def move_native(batch: dict, device: torch.device) -> dict:
 
 
 def run_forward_native(
-    batch, extractor, adapter, fusion, device, args, sample: bool = False
+    batch, extractor, adapter, fusion, device, args, sample: bool
 ):
     patches = adapter(
         batch["rgb_patches"],
@@ -518,7 +479,6 @@ def run_forward_native(
         patches["grid_size"],
         pt_geom_tokens=patches["pt_geom_tokens"],
         quality=patches["s_P"],
-        s_I=patches["s_I"],
         point_feat=patches["point_feat"],
         point_xyz=patches["point_xyz"],
         point_geom=patches["point_geom"],

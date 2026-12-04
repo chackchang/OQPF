@@ -75,14 +75,6 @@ class SharedVAE(nn.Module):
         if variance == "free":
             # Encoder output split into mu and log_sigma, as in the reference.
             self.encoder = mlp(dim, 2 * latent, hidden)
-            # Image-only quality predictor.  Zero weights with a strongly
-            # negative bias start at s_I_hat ~= 0, so the archived checkpoint
-            # behaviour is preserved before training.
-            self.img_quality_head = mlp(dim, 1, hidden)
-            nn.init.zeros_(self.img_quality_head[-1].weight)
-            nn.init.constant_(self.img_quality_head[-1].bias, -6.0)
-            self.img_var_scale = nn.Parameter(torch.tensor(0.0))
-            self.img_var_bias = nn.Parameter(torch.tensor(-1.5))
         else:
             # Mean-only encoder; variance is quality-derived.
             self.encoder = mlp(dim, latent, hidden)
@@ -110,27 +102,16 @@ class SharedVAE(nn.Module):
         shared: torch.Tensor,
         quality_feature: torch.Tensor | None = None,
         quality_bias: torch.Tensor | None = None,
-        img_quality: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
         """Return ``(mu, sigma, s_hat)``.
 
-        ``s_hat`` is ``None`` for the free-variance modality unless an image
-        quality target is supplied; the point modality always returns it.
-        ``quality_bias`` is an additive presence/statistics term mixed into the
-        point quality score.
+        ``s_hat`` is None for the free-variance modality.  ``quality_bias``
+        is an additive presence/statistics term mixed into the quality score.
         """
         if self.variance == "free":
             out = self.encoder(shared)
             mu, log_sigma = torch.split(out, self.latent, dim=-1)
-            base_sigma = F.softplus(log_sigma)
-            if img_quality is None:
-                return mu, base_sigma, None
-            s_hat = torch.sigmoid(self.img_quality_head(shared))
-            scale = F.softplus(self.img_var_scale) + 2.0
-            sigma = base_sigma + F.softplus(
-                scale * s_hat + self.img_var_bias
-            )
-            return mu, sigma, s_hat
+            return mu, F.softplus(log_sigma), None
 
         if quality_feature is None:
             raise ValueError("quality-feature modality needs `quality_feature`")
@@ -183,7 +164,6 @@ class SharedPrivateVAE(nn.Module):
         x_pt: torch.Tensor,
         has_point: torch.Tensor | None = None,
         has_point_ctx: torch.Tensor | None = None,
-        s_I: torch.Tensor | None = None,
     ) -> dict[str, torch.Tensor]:
         """Encode both shared features and reconstruct them from their means.
 
@@ -198,7 +178,7 @@ class SharedPrivateVAE(nn.Module):
                 [has_point.float(), has_point_ctx.float()], dim=-1
             )
             quality_bias = self.point.presence_head(presence)
-        mu_I, Sigma_I, s_I_hat = self.image.encode(S_I, img_quality=s_I)
+        mu_I, Sigma_I, _ = self.image.encode(S_I)
         mu_P, varsigma_P, s_hat = self.point.encode(
             S_P, quality_feature=x_pt, quality_bias=quality_bias
         )
@@ -208,7 +188,6 @@ class SharedPrivateVAE(nn.Module):
             "mu_P": mu_P,
             "varsigma_P": varsigma_P,
             "s_hat": s_hat,
-            "s_I_hat": s_I_hat,
             "rec_I": self.image.reconstruct(mu_I),
             "rec_P": self.point.reconstruct(mu_P),
         }

@@ -54,6 +54,15 @@ def build_parser() -> argparse.ArgumentParser:
                    choices=("full", "shared", "private"),
                    help="inference-time F_I ablation: full=dec_I+g_I*P_I, "
                         "shared=dec_I only, private=g_I*P_I only")
+    p.add_argument("--defect-conf-thresh", default=0.75, type=float,
+                   help="minimum softmax confidence for class>=2 defects; "
+                        "low-confidence defects fall back to background/bead")
+    p.add_argument("--require-pt-confirm",
+                   action=argparse.BooleanOptionalAction, default=True,
+                   help="on high-quality point regions, require the point "
+                        "head to confirm image defects")
+    p.add_argument("--min-defect-area", default=50, type=int,
+                   help="remove defect components smaller than this area")
     p.add_argument("--out-yolo-vis", default="", type=str,
                    help="optional output path: draw YOLO-style boxes with "
                         "mean softmax confidence and gPoE w_P for every "
@@ -63,7 +72,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 def postprocess_defects(canvas: np.ndarray, class_ids, kernel_size: int,
                         iterations: int = 1,
-                        suppress_border_px: int = 0) -> np.ndarray:
+                        suppress_border_px: int = 0,
+                        min_defect_area: int = 0) -> np.ndarray:
     """Morphology close + optional border-defect suppression.
 
     ``suppress_border_px`` changes no model forward pass: after stitching,
@@ -96,6 +106,21 @@ def postprocess_defects(canvas: np.ndarray, class_ids, kernel_size: int,
         core = cv2.erode(fg, kernel, iterations=1)
         border = (fg > 0) & (core == 0)
         out[border & (out >= 2)] = 1
+
+    min_area = int(min_defect_area)
+    if min_area > 0:
+        import cv2
+
+        for cid in range(2, int(out.max()) + 1):
+            mask = (out == cid).astype(np.uint8)
+            if not bool(mask.any()):
+                continue
+            n, labels, stats, _ = cv2.connectedComponentsWithStats(
+                mask, connectivity=8
+            )
+            for i in range(1, n):
+                if int(stats[i, cv2.CC_STAT_AREA]) < min_area:
+                    out[labels == i] = 1
     return out
 
 
@@ -263,20 +288,6 @@ def _fill_missing_args(args: argparse.Namespace,
         "point_pretrained": True,
         "finetune_point_blocks": 2,
         "finetune_point_stem": False,
-        "finetune_rgb_blocks": 2,
-        "w_seg": 1.0,
-        "w_seg_shared": 1.0,
-        "w_cal": 1.0,
-        "w_kl": 0.01,
-        "w_quality": 1.0,
-        "w_priv": 1e-3,
-        "w_align": 0.002,
-        "w_quality_img": 0.5,
-        "w_supcon_img": 0.1,
-        "w_distill_img": 0.1,
-        "supcon_temp": 0.1,
-        "distill_s_p_thresh": 0.2,
-        "supcon_min_tokens": 8,
     }
     for key, value in defaults.items():
         if not hasattr(args, key):
@@ -372,6 +383,8 @@ def _cap_roi(coords, img_valid, pt_valid, point_token, xyz, uv, labels,
 def _run_native_roi(
     coords, img_valid, pt_valid, point_token, xyz, uv, labels,
     rgb, meta, model_args, device, adapter, fusion, p,
+    defect_conf_thresh: float = 0.75,
+    require_pt_confirm: bool = True,
 ):
     from dataset.native_roi import points_to_tokens
 
@@ -426,7 +439,6 @@ def _run_native_roi(
         patches_out["grid_size"],
         pt_geom_tokens=patches_out["pt_geom_tokens"],
         quality=patches_out["s_P"],
-        s_I=patches_out["s_I"],
         point_feat=patches_out["point_feat"],
         point_xyz=patches_out["point_xyz"],
         point_geom=patches_out["point_geom"],
@@ -444,8 +456,65 @@ def _run_native_roi(
     w_p = (
         precision_p / (precision_i + precision_p).clamp_min(1e-8)
     ).mean(-1).cpu().numpy().astype(np.float32)
-    pred = logits.argmax(0).cpu().numpy().astype(np.uint8)
+
+    pred_t = logits.argmax(0)
+    conf = probs.gather(0, pred_t.unsqueeze(0)).squeeze(0).cpu().numpy()
+    normal_logits = logits.clone()
+    if normal_logits.shape[0] > 2:
+        normal_logits[2:] = -1e4
+    normal_pred = normal_logits.argmax(0).cpu().numpy().astype(np.uint8)
+    pred = pred_t.cpu().numpy().astype(np.uint8)
+    low_conf = (pred >= 2) & (conf < float(defect_conf_thresh))
+    pred[low_conf] = normal_pred[low_conf]
+
     box = out["roi_boxes"][0].cpu().numpy().astype(np.int64)
+
+    if require_pt_confirm:
+        token_good = (
+            patches_out["token_has_point"][0].bool()
+            & (patches_out["s_P"][0].squeeze(-1) < 0.3)
+        ).cpu().numpy()
+        token_pt_defect = np.zeros(len(coords), dtype=bool)
+        pt_logits = out.get("pt_logits")
+        if pt_logits and len(pt_logits[0]):
+            pl = pt_logits[0]
+            if pl.dim() == 3:
+                pl = pl[0]
+            if pl.shape[0] > 0:
+                pt_probs = torch.softmax(pl, dim=-1)
+                pt_pred = pt_probs.argmax(-1)
+                pt_conf = pt_probs.gather(
+                    1, pt_pred.unsqueeze(-1)
+                ).squeeze(-1)
+                pt_normal_logits = pl.clone()
+                if pt_normal_logits.shape[-1] > 2:
+                    pt_normal_logits[:, 2:] = -1e4
+                pt_normal_pred = pt_normal_logits.argmax(-1)
+                pt_pred = torch.where(
+                    (pt_pred >= 2) & (pt_conf < float(defect_conf_thresh)),
+                    pt_normal_pred,
+                    pt_pred,
+                )
+                tok = patches_out["point_token"][0].cpu().numpy().astype(np.int64)
+                pp = pt_pred.cpu().numpy()
+                valid = tok >= 0
+                for k in np.unique(tok[valid]):
+                    if np.any(pp[valid & (tok == k)] >= 2):
+                        token_pt_defect[int(k)] = True
+
+        y0, x0, bh, bw = [int(v) for v in box]
+        for k, (gy, gx) in enumerate(np.asarray(coords, dtype=np.int64)):
+            if not token_good[k] or token_pt_defect[k]:
+                continue
+            ly, lx = int(gy) - y0, int(gx) - x0
+            if not (0 <= ly < bh and 0 <= lx < bw):
+                continue
+            ys, xs = ly * p, lx * p
+            patch = pred[ys:ys + p, xs:xs + p]
+            npatch = normal_pred[ys:ys + p, xs:xs + p]
+            defect = patch >= 2
+            patch[defect] = npatch[defect]
+
     return box, pred, conf_map, w_p
 
 
@@ -521,6 +590,12 @@ def _native_infer(
         res = _run_native_roi(
             coords, img_valid, pt_valid, point_token, xyz, uv, labels,
             rgb, meta, model_args, device, adapter, fusion, p,
+            defect_conf_thresh=float(
+                getattr(cli, "defect_conf_thresh", 0.75)
+            ),
+            require_pt_confirm=bool(
+                getattr(cli, "require_pt_confirm", True)
+            ),
         )
         if res is None:
             continue
@@ -542,6 +617,7 @@ def _native_infer(
         int(getattr(cli, "morph_kernel", 9)),
         int(getattr(cli, "morph_iterations", 1)),
         int(getattr(cli, "suppress_border_defect_px", 0)),
+        int(getattr(cli, "min_defect_area", 50)),
     )
 
     out_path = Path(cli.out) if cli.out else directory / "pred.png"

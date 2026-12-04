@@ -21,10 +21,7 @@ import torch.nn as nn
 from oqpf.pfa import PatchFeatureExtractor
 from oqpf.point_ops import _knn_indices
 from oqpf.pointnet2_utils import interpolating_points
-from oqpf.quality import (
-    observation_quality_from_patches,
-    observation_quality_from_points,
-)
+from oqpf.quality import observation_quality_from_points
 
 logger = logging.getLogger(__name__)
 
@@ -36,9 +33,10 @@ def point_geometry(
 ) -> torch.Tensor:
     """Per-point 10-d multi-scale geometry descriptor.
 
-    ``[xyz, xyz - mean(k=16 NN), xyz - mean(k=128 NN), z - q85(z)]``.  ``xyz``
-    is the adapter-normalised coordinate, so the two deltas are local shape
-    descriptors and the last channel is the point's height below the bead top.
+    ``[xyz, xyz - mean(k=16 NN), xyz - mean(k=128 NN),
+    z - mean_z(k=128 NN)]``. ``xyz`` is the adapter-normalised coordinate;
+    all three residual blocks are local and therefore invariant to global
+    translation and workpiece tilt.
     """
     n = xyz.shape[0]
     if n == 0:
@@ -52,8 +50,7 @@ def point_geometry(
     ).reshape(1, n, k_macro, 3)
     micro = neigh[:, :, :k_micro].mean(dim=2)[0]              # [N,3]
     macro = neigh.mean(dim=2)[0]                              # [N,3]
-    top = torch.quantile(xyz[:, 2], 0.85)
-    depth = xyz[:, 2:3] - top                                 # [N,1]
+    depth = xyz[:, 2:3] - macro[:, 2:3]                       # [N,1]
     return torch.cat([xyz, xyz - micro, xyz - macro, depth], dim=-1)
 
 
@@ -145,25 +142,13 @@ class NativeAdapter(nn.Module):
     ) -> dict:
         device = rgb_patches.device
         b, n = rgb_patches.shape[:2]
-        image_quality = observation_quality_from_patches(rgb_patches)
-        s_i = image_quality["s_I"]
-
-        train_rgb = int(getattr(self.features, "finetune_rgb_blocks", 0)) > 0
-        if train_rgb:
+        with torch.no_grad():
             rgb_tokens = self.features.backbone.forward_rgb_tokens(
                 rgb_patches,
                 patch_coords,
                 token_mask=token_mask,
                 grid_size=self.grid_size,
             )
-        else:
-            with torch.no_grad():
-                rgb_tokens = self.features.backbone.forward_rgb_tokens(
-                    rgb_patches,
-                    patch_coords,
-                    token_mask=token_mask,
-                    grid_size=self.grid_size,
-                )
 
         pt_tokens = rgb_tokens.new_zeros((b, n, 1152))
         pt_geom_tokens = rgb_tokens.new_zeros((b, n, 20))
@@ -319,7 +304,6 @@ class NativeAdapter(nn.Module):
             "pt_token_valid": pt_token_valid,
             "r_P": r_p,
             "s_P": s_p,
-            "s_I": s_i,
             "point_feat": point_feat_list,
             "point_xyz": point_xyz_list,
             "point_geom": point_geom_list,
