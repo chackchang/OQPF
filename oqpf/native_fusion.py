@@ -704,7 +704,7 @@ class TokenOQPFFusionBlock(nn.Module):
                 uncertainty_list.append(
                     rgb_tokens.new_zeros(hr.shape[-2:])
                 )
-            hr_feats.append(hr.mean(1)[0])
+            hr_feats.append(hr.mean(1))
 
             # Training-only auxiliary branch: decode the shared feature alone
             # through the same U-Net/head weights so it cannot be bypassed.
