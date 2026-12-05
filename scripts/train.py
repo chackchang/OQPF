@@ -1,12 +1,12 @@
-"""Training / evaluation for the native 8x8 OQ-PF pipeline.
+"""Training / evaluation for the pure dual-stream U-Net.
 
-Per sample (batch size 1; the point branch is per-sample)::
+Per sample (batch size 1)::
 
     native rgb_patches [N,3,8,8] + points [N_pts,3]
         -> PatchFeatureExtractor   (frozen RGB + partially unfrozen point MAE)
-        -> NativeAdapter           (DINO tokens, point-token aggregation, r_P/s_P)
-        -> TokenOQPFFusionBlock    (gPoE per token, 8x8 image head)
-        -> TokenOQPFLoss           (token-masked L_seg + auxiliary terms)
+        -> NativeAdapter           (DINO tokens, point tokens, r_P/s_P)
+        -> PureDualUNet            (symmetric RGB/point encoders + style U-Net)
+        -> PureDualUNetLoss        (seg + quality + style KL)
 
 Data layout is documented in `dataset/native_dataset.py`::
 
@@ -80,44 +80,12 @@ def build_parser() -> argparse.ArgumentParser:
                    help="train the point head on foreground points only")
     p.add_argument("--point-norm", default="axis", choices=("none", "unit", "axis"),
                    help="point cloud normalization before Point-MAE")
-    p.add_argument("--pt-use-fused", dest="pt_use_fused",
-                   action="store_true", default=True,
-                   help="add gamma_pt * F_P to the point head (default)")
-    p.add_argument("--no-pt-use-fused", dest="pt_use_fused",
-                   action="store_false",
-                   help="diagnostic: remove the gamma*LN(F_P) residual")
-    p.add_argument("--pt-balance-ratio", default=1.0, type=float,
-                   help="common:rare point sampling ratio; 0 disables")
-    p.add_argument("--pt-rare-classes", nargs="+", type=int, default=[2],
-                   help="rare classes used by point-level balanced sampling")
-    p.add_argument("--local-radius", default=1, type=int,
-                   help="fallback native token local context radius")
-    p.add_argument("--local-radius-rgb", default=2, type=int,
-                   help="RGB token local context radius; 0 disables")
-    p.add_argument("--local-radius-point", default=2, type=int,
-                   help="point token local context radius (2 -> 5x5)")
     p.add_argument("--quality-radius", default=1, type=int,
                    help="token neighbourhood used for r_P/s_P plane fitting")
-    p.add_argument("--local-mode", default="conv", choices=("conv", "mean"))
-    p.add_argument("--local-apply-rgb", dest="local_apply_rgb",
-                   action="store_true", default=True)
-    p.add_argument("--no-local-apply-rgb", dest="local_apply_rgb",
-                   action="store_false")
-    p.add_argument("--local-apply-point", dest="local_apply_point",
-                   action="store_true", default=True)
-    p.add_argument("--no-local-apply-point", dest="local_apply_point",
-                   action="store_false")
-    p.add_argument("--local-scale-init", default=0.1, type=float)
     p.add_argument("--data-root", default=None, type=str)
-    p.add_argument("--arch", default="pure_dual",
-                   choices=("pure_dual", "style"),
-                   help="fusion architecture")
     p.add_argument("--augment", action=argparse.BooleanOptionalAction,
                    default=True,
                    help="synchronized 2D/3D geometry + RGB photometric augment")
-    p.add_argument("--train-sample", action=argparse.BooleanOptionalAction,
-                   default=False,
-                   help="use stochastic gPoE sampling during training only")
     p.add_argument("--train-split", default="train", type=str)
     p.add_argument("--val-split", default="val", type=str,
                    help="set to an empty string to skip validation")
@@ -150,21 +118,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--finetune-point-stem", action="store_true",
                    help="also train the mini-PointNet encoder and positional embedding")
     # fusion
-    p.add_argument("--d", default=256, type=int)
-    p.add_argument("--latent", default=128, type=int)
-    p.add_argument("--vae-hidden", default=128, type=int)
     p.add_argument("--style-dim", default=32, type=int,
                    help="global boundary-style CVAE latent dimension")
     p.add_argument("--w-kl-style", default=0.005, type=float,
                    help="weight for posterior-to-prior style KL")
-    p.add_argument("--w-proto-sep", default=0.01, type=float,
-                   help="weight for class-prototype separation")
     p.add_argument("--style-kl-warmup", default=5, type=int,
                    help="linear warmup epochs for the style KL term")
     p.add_argument("--num-samples", default=1, type=int,
                    help="prior style samples per RoI during validation")
-    p.add_argument("--pt-knn", default=8, type=int,
-                   help="neighbours for the point kNN feature aggregation")
     # optimisation
     p.add_argument("--epochs", default=100, type=int)
     p.add_argument("--lr", default=1e-3, type=float)
@@ -172,15 +133,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--weight-decay", default=0.01, type=float)
     p.add_argument("--grad-clip", default=1.0, type=float)
     # loss weights
-    p.add_argument("--w-seg", default=1.0, type=float)
-    p.add_argument("--w-seg-shared", default=1.0, type=float,
-                   help="auxiliary seg loss on the shared decoder (train only)")
-    p.add_argument("--w-cal", default=1.0, type=float,
-                   help="weight of the shared-feature VAE reconstruction")
-    p.add_argument("--w-kl", default=0.01, type=float)
-    p.add_argument("--w-quality", default=1.0, type=float)
-    p.add_argument("--w-priv", default=1e-3, type=float)
-    p.add_argument("--w-align", default=0.002, type=float)
+    p.add_argument("--w-seg", default=2.0, type=float)
+    p.add_argument("--w-quality", default=2.0, type=float)
+    p.add_argument("--pt-balance-ratio", default=0.0, type=float,
+                   help="common:rare point sampling ratio; 0 disables")
+    p.add_argument("--pt-rare-classes", nargs="+", type=int, default=[2],
+                   help="rare classes used by point-level balanced sampling")
     p.add_argument("--img-class-weights", nargs="+", type=float, default=None,
                    help="CE/Dice class weights for the image head")
     p.add_argument("--pt-class-weights", nargs="+", type=float, default=None,
@@ -312,8 +270,7 @@ def load_checkpoint(
     path: str, extractor, fusion, adapter=None, optimizer=None
 ):
     ckpt = torch.load(path, map_location="cpu")
-    # Older B checkpoints still carry the removed gPoE gate parameters.
-    # Keep them out of the strict load and report what was ignored.
+    # Ignore archived keys that are not part of the current model.
     state = ckpt["fusion"]
     model_keys = set(fusion.state_dict().keys())
     model_state = fusion.state_dict()
@@ -412,11 +369,9 @@ def build_native_loaders(args):
 
 def build_components_native(args, device, meta):
     from oqpf.native_adapter import NativeAdapter
-    from oqpf.native_fusion import TokenOQPFFusionBlock
-    from oqpf.native_losses import PureDualUNetLoss, TokenOQPFLoss
+    from oqpf.native_fusion import PureDualUNet
+    from oqpf.native_losses import PureDualUNetLoss
     from oqpf.pfa import PatchFeatureExtractor
-
-    arch = str(getattr(args, "arch", "pure_dual"))
 
     extractor = PatchFeatureExtractor(
         device=device,
@@ -442,54 +397,20 @@ def build_components_native(args, device, meta):
         quality_radius=args.quality_radius,
         point_norm=args.point_norm,
     ).to(device)
-    if arch == "pure_dual":
-        from oqpf.pure_dual import PureDualUNetFusionBlock
-
-        fusion = PureDualUNetFusionBlock(
-            num_classes=args.num_classes,
-            patch_size=args.patch_size,
-            style_dim=getattr(args, "style_dim", 32),
-        ).to(device)
-        criterion = PureDualUNetLoss(
-            w_seg=args.w_seg,
-            w_quality=args.w_quality,
-            w_kl_style=getattr(args, "w_kl_style", 0.005),
-            img_class_weights=args.img_class_weights,
-            pt_class_weights=args.pt_class_weights,
-        )
-    else:
-        fusion = TokenOQPFFusionBlock(
-            num_classes=args.num_classes,
-            d=args.d,
-            latent=args.latent,
-            vae_hidden=args.vae_hidden,
-            pt_knn=args.pt_knn,
-            patch_size=args.patch_size,
-            local_radius=args.local_radius,
-            local_radius_rgb=args.local_radius_rgb,
-            local_radius_point=args.local_radius_point,
-            local_mode=args.local_mode,
-            local_apply_rgb=args.local_apply_rgb,
-            local_apply_point=args.local_apply_point,
-            local_scale_init=args.local_scale_init,
-            pt_use_fused=args.pt_use_fused,
-            style_dim=getattr(args, "style_dim", 32),
-        ).to(device)
-        criterion = TokenOQPFLoss(
-            w_seg=args.w_seg,
-            w_seg_shared=getattr(args, "w_seg_shared", 0.0),
-            w_cal=args.w_cal,
-            w_kl=args.w_kl,
-            w_quality=args.w_quality,
-            w_priv=args.w_priv,
-            w_align=args.w_align,
-            w_kl_style=getattr(args, "w_kl_style", 0.005),
-            w_proto_sep=getattr(args, "w_proto_sep", 0.01),
-            img_class_weights=args.img_class_weights,
-            pt_class_weights=args.pt_class_weights,
-            pt_balance_ratio=args.pt_balance_ratio,
-            pt_rare_classes=args.pt_rare_classes,
-        )
+    fusion = PureDualUNet(
+        num_classes=args.num_classes,
+        patch_size=args.patch_size,
+        style_dim=getattr(args, "style_dim", 32),
+    ).to(device)
+    criterion = PureDualUNetLoss(
+        w_seg=args.w_seg,
+        w_quality=args.w_quality,
+        w_kl_style=getattr(args, "w_kl_style", 0.005),
+        pt_balance_ratio=getattr(args, "pt_balance_ratio", 0.0),
+        pt_rare_classes=getattr(args, "pt_rare_classes", [2]),
+        img_class_weights=args.img_class_weights,
+        pt_class_weights=args.pt_class_weights,
+    )
     return extractor, adapter, fusion, criterion
 
 
@@ -509,7 +430,7 @@ def move_native(batch: dict, device: torch.device) -> dict:
 
 
 def run_forward_native(
-    batch, extractor, adapter, fusion, device, args, sample: bool,
+    batch, extractor, adapter, fusion, device, args,
     roi_labels: torch.Tensor | None = None,
     roi_boxes: torch.Tensor | None = None,
     img_labels: torch.Tensor | None = None,
@@ -549,7 +470,6 @@ def run_forward_native(
         point_uv=patches["point_uv"],
         point_token=patches["point_token"],
         point_valid=patches["point_valid"],
-        sample=sample,
     )
     return out, patches
 
@@ -590,7 +510,6 @@ def train_native_epoch(
         _check_native_labels(batch, args.num_classes)
         out, patches = run_forward_native(
             batch, extractor, adapter, fusion, device, args,
-            sample=bool(getattr(args, "train_sample", False)),
             roi_labels=batch["roi_label"],
             img_labels=batch["img_patch_labels"],
             roi_boxes=batch["roi_box"],
@@ -618,8 +537,6 @@ def train_native_epoch(
 
         for key, value in losses.items():
             running[key] += float(value.detach())
-        for key in ("priv_gate_I", "priv_norm_I"):
-            running[key] += float(out[key])
         steps += 1
         if args.log_every and step % args.log_every == 0:
             msg = " ".join(f"{k}={v / steps:.4f}" for k, v in running.items())
@@ -650,7 +567,7 @@ def evaluate_native(
         batch = move_native(raw_batch, device)
         _check_native_labels(batch, args.num_classes)
         out, _ = run_forward_native(
-            batch, extractor, adapter, fusion, device, args, sample=False,
+            batch, extractor, adapter, fusion, device, args,
             num_samples=int(getattr(args, "num_samples", 1)),
         )
         losses = criterion(
@@ -666,8 +583,6 @@ def evaluate_native(
         )
         for key, value in losses.items():
             running[key] += float(value.detach())
-        for key in ("priv_gate_I", "priv_norm_I"):
-            running[key] += float(out[key])
         steps += 1
 
         pred = out["img_logits"].argmax(1)            # [B,Hpix,Wpix]

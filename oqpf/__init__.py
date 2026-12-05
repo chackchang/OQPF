@@ -1,4 +1,4 @@
-from .native_fusion import TokenOQPFFusionBlock
-from .native_losses import TokenOQPFLoss
+from .native_fusion import PureDualUNet
+from .native_losses import PureDualUNetLoss
 
-__all__ = ["TokenOQPFFusionBlock", "TokenOQPFLoss"]
+__all__ = ["PureDualUNet", "PureDualUNetLoss"]

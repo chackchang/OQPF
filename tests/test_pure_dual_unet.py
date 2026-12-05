@@ -11,7 +11,7 @@ import torch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from oqpf.native_losses import PureDualUNetLoss
-from oqpf.pure_dual import PureDualUNetFusionBlock
+from oqpf.native_fusion import PureDualUNet
 
 
 class PureDualUNetTest(unittest.TestCase):
@@ -19,7 +19,7 @@ class PureDualUNetTest(unittest.TestCase):
         torch.manual_seed(0)
         self.b, self.n, self.p = 1, 16, 8
         self.c, self.npts = 5, 8
-        self.model = PureDualUNetFusionBlock(
+        self.model = PureDualUNet(
             num_classes=self.c, patch_size=self.p, style_dim=8,
             c1=8, c2=16, c4=32, c8=32,
         )
@@ -88,6 +88,30 @@ class PureDualUNetTest(unittest.TestCase):
             float(self.model.style_cvae.posterior_encoder.net[0]
                   .weight.grad.abs().sum()), 0.0
         )
+        self.assertGreater(
+            float(self.model.img_head.weight.grad.abs().sum()), 0.0
+        )
+        self.assertGreater(
+            float(self.model.point_head[0].weight.grad.abs().sum()), 0.0
+        )
+
+    def test_balanced_point_mask(self):
+        criterion = PureDualUNetLoss(
+            pt_balance_ratio=1.0, pt_rare_classes=[2]
+        )
+        target = torch.tensor([0, 0, 1, 1, 1, 1, 2, 2])
+        mask = torch.ones(8, dtype=torch.bool)
+        balanced = criterion._balanced_point_mask(target, mask)
+        self.assertTrue(bool(balanced[target == 2].all()))
+        self.assertEqual(int(balanced.sum()), 4)
+
+    def test_quality_gate_masks_empty_points(self):
+        qmap = torch.zeros(1, 4, 8, 8)
+        qmap[:, 3] = 0.0
+        gate = self.model.quality_gate(qmap, 0)
+        self.assertEqual(float(gate.detach().abs().max()), 0.0)
+        qmap[:, 3] = 1.0
+        self.assertGreater(float(self.model.quality_gate(qmap, 0).detach().max()), 0.0)
 
     def test_mc_inference(self):
         self.model.eval()

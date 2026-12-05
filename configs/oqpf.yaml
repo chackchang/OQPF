@@ -1,81 +1,56 @@
-# OQ-PF training / evaluation configuration.
+# Pure dual-stream U-Net training / evaluation configuration.
 # Every key maps to a scripts/train.py argument; CLI flags override these values.
 
 # data -----------------------------------------------------------------------
 data_root: datasets/waam_official
-arch: pure_dual          # pure_dual | style
 train_split: train
 val_split: val            # empty string disables validation
 patch_size: 8
 roi_dilate: 2             # context rings around the annotation RoI
-max_tokens: 8192          # cap on tokens per bead ROI item
-max_points: 32768         # cap on points per bead ROI item
-batch_size: 1             # point branch is per-sample in the first version
+max_tokens: 8192
+max_points: 32768
+batch_size: 1
 roi_mode: per_instance    # one item per bead; "union" keeps the old behavior
-roi_class: 1              # primary class id used to seed bead instances
-point_include_background: true  # include ROI class-0 points in point CE/Dice
+roi_class: 1
+point_include_background: true
 augment: true             # synchronized 2D/3D geometry + RGB photometric augmentation
-train_sample: false       # stochastic gPoE sampling during training only
-point_norm: axis          # preserve local z instead of isotropic unit-sphere scale
-pt_use_fused: true        # point head residual: gamma * LN(F_P)
-pt_balance_ratio: 2.0     # point common:rare = 2:1
-pt_rare_classes: [2, 3, 4]  # depression, spatter, lack-of-fusion
-classes: configs/classes.yaml  # class names/ids/colors; num_classes derives from it
+point_norm: axis
+quality_radius: 1         # r_P/s_P computed on a 3x3 token neighbourhood
+classes: configs/classes.yaml
 num_workers: 0
 
 # backbones ------------------------------------------------------------------
 rgb_backbone: vit_base_patch8_224_dino
-rgb_ckpt: "checkpoints/dino_vitbase8_pretrain.pth"              # empty = timm auto-download; or a manual DINO/timm checkpoint
-rgb_pretrained: true      # false = random init (offline / dry runs)
+rgb_ckpt: "checkpoints/dino_vitbase8_pretrain.pth"
+rgb_pretrained: true
 xyz_backbone: Point_MAE
 point_ckpt: checkpoints/pointmae_pretrain.pth
-point_pretrained: true    # false = random init + train the point backbone from scratch
+point_pretrained: true
 group_size: 128
 num_group: 1024
-finetune_point_blocks: 2  # last N point-transformer blocks; 0 = fully frozen
-finetune_point_stem: false  # also train the mini-PointNet encoder + pos embedding
+finetune_point_blocks: 2
+finetune_point_stem: false
 
-# fusion ---------------------------------------------------------------------
-d: 256
-latent: 128
-vae_hidden: 128
-style_dim: 32             # global boundary-style CVAE latent
-w_kl_style: 0.005         # posterior -> prior style KL
-w_proto_sep: 0.01         # class-prototype separation
-style_kl_warmup: 5        # linear warmup epochs
-num_samples: 1            # prior samples per RoI during validation
-pt_knn: 8                 # neighbours for point feature aggregation
-
-# native token local context (after rgb_proj/pt_proj, before decomposition) ---
-local_radius: 1           # fallback if the per-modality radius is unset
-local_radius_rgb: 2       # 2 -> 5x5 (40x40 px); 0 disables RGB local mix
-local_radius_point: 2     # 2 -> 5x5 point context (sparse cloud)
-quality_radius: 1         # r_P/s_P computed on a 3x3 token neighbourhood
-local_mode: conv          # conv / mean
-local_apply_rgb: true
-local_apply_point: true
-local_scale_init: 0.1
+# global style CVAE ----------------------------------------------------------
+style_dim: 32
+w_kl_style: 0.005
+style_kl_warmup: 5
+num_samples: 1
 
 # optimisation ---------------------------------------------------------------
 epochs: 30
-lr: 1.0e-3                # fusion learning rate
-point_lr: 1.0e-4          # fine-tuned point backbone learning rate
+lr: 1.0e-3
+point_lr: 1.0e-4
 weight_decay: 0.01
 grad_clip: 1.0
 
-# loss weights ---------------------------------------------------------------
+# loss -----------------------------------------------------------------------
 w_seg: 2.0
-w_seg_shared: 1.0         # auxiliary CE+Dice on the shared decoder alone
-w_cal: 0.2                # shared-feature VAE reconstruction
-w_kl: 0.0001              # weak KL: do not pin Sigma_I / sigma_P near 1
-w_quality: 2.0            # fit s_hat to the observed point quality (own +
-                          # weak 1.2 target on context-only tokens)
-w_priv: 0.0013            # +30%: stronger shared/private decorrelation
-w_align: 0.05             # latent-mean alignment only (no sigma matching)
+w_quality: 2.0
+pt_balance_ratio: 2.0    # common:rare = 2:1; 0 disables
+pt_rare_classes: [2, 3, 4]
 
 # class imbalance (class ids: 0 bg, 1 bead, 2 depression, 3 spatter, 4 lack-of-fusion)
-# frame_0019 is now the validation frame and contains class 4, so all rare
-# classes participate in CE/Dice and in the balanced point sampling.
 img_class_weights: [0.5, 1.0, 4.0, 8.0, 6.0]
 pt_class_weights:  [1.0, 1.0, 3.0, 4.0, 4.0]
 
@@ -84,6 +59,6 @@ device: cuda
 seed: 0
 out_dir: checkpoints/oqpf
 log_every: 10
-limit_batches: 0          # stop each epoch after N batches (debug)
+limit_batches: 0
 eval_only: false
 resume: ""

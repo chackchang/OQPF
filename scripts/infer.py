@@ -50,10 +50,6 @@ def build_parser() -> argparse.ArgumentParser:
                         "band is the outer N px of the bead/bank-foot "
                         "transition. 0 disables (default); 28 px was "
                         "validated on 3120x4096 captures.")
-    p.add_argument("--fi-mode", default="full",
-                   choices=("full", "shared", "private"),
-                   help="inference-time F_I ablation: full=dec_I+g_I*P_I, "
-                        "shared=dec_I only, private=g_I*P_I only")
     p.add_argument("--defect-conf-thresh", default=0.75, type=float,
                    help="minimum softmax confidence for class>=2 defects; "
                         "low-confidence defects fall back to background/bead")
@@ -67,7 +63,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="prior style samples per ROI (MC uncertainty)")
     p.add_argument("--out-yolo-vis", default="", type=str,
                    help="optional output path: draw YOLO-style boxes with "
-                        "mean softmax confidence and gPoE w_P for every "
+                        "mean softmax confidence and point weight for every "
                         "defect component (id >= 2)")
     return p
 
@@ -146,7 +142,7 @@ def draw_yolo_visualization(
     """Draw YOLO-style boxes for each defect component (id >= 2).
 
     The base image is RGB + a translucent mask overlay; each component gets
-    its bounding box, ``class mean_softmax_conf`` and the mean gPoE point
+    its bounding box, ``class mean_softmax_conf`` and the mean point
     weight ``w_P`` inside the component.  Returns the number of drawn boxes.
     """
     import cv2
@@ -253,7 +249,6 @@ def draw_yolo_visualization(
 def _fill_missing_args(args: argparse.Namespace,
                        num_classes: int) -> argparse.Namespace:
     defaults = {
-        "arch": "style",
         "patch_size": 8,
         "roi_dilate": 2,
         "max_tokens": 8192,
@@ -262,24 +257,9 @@ def _fill_missing_args(args: argparse.Namespace,
         "roi_mode": "per_instance",
         "roi_class": 1,
         "point_include_background": False,
-        "local_radius": 1,
-        "local_radius_rgb": 2,
-        "local_radius_point": 2,
         "quality_radius": 1,
         "point_norm": "axis",
-        "pt_use_fused": True,
-        "pt_balance_ratio": 1.0,
-        "pt_rare_classes": [2],
-        "local_mode": "conv",
-        "local_apply_rgb": True,
-        "local_apply_point": True,
-        "local_scale_init": 0.1,
-        "d": 256,
-        "latent": 128,
-        "vae_hidden": 128,
-        "pt_knn": 8,
-        "img_class_weights": None,
-        "pt_class_weights": None,
+        "style_dim": 32,
         "num_classes": num_classes,
         "rgb_backbone": "vit_base_patch8_224_dino",
         "rgb_ckpt": "",
@@ -452,17 +432,11 @@ def _run_native_roi(
         point_uv=patches_out["point_uv"],
         point_token=patches_out["point_token"],
         point_valid=patches_out["point_valid"],
-        sample=False,
-        fi_mode=str(getattr(model_args, "fi_mode", "full")),
     )
     logits = out["img_logits"][0]
     probs = torch.softmax(logits, dim=0)
     conf_map = probs.max(dim=0).values.cpu().numpy().astype(np.float32)
-    precision_i = out["alpha_I"][0] * out["T_I"][0]
-    precision_p = out["alpha_P"][0] * out["T_P"][0]
-    w_p = (
-        precision_p / (precision_i + precision_p).clamp_min(1e-8)
-    ).mean(-1).cpu().numpy().astype(np.float32)
+    w_p = np.zeros(len(coords), dtype=np.float32)
 
     pred_t = logits.argmax(0)
     conf = probs.gather(0, pred_t.unsqueeze(0)).squeeze(0).cpu().numpy()
@@ -529,8 +503,6 @@ def _native_infer(
     cli, model_args, device, cfg, extractor, adapter, fusion, directory,
 ):
     from dataset.native_roi import points_to_tokens
-
-    model_args.fi_mode = str(getattr(cli, "fi_mode", "full"))
 
     meta_path = directory / "meta.json"
     if meta_path.is_file():

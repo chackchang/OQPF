@@ -18,8 +18,8 @@ from dataset.classes import load_classes
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--sample-dir", required=True)
-    p.add_argument("--full", required=True, help="fi_mode=full label PNG")
-    p.add_argument("--shared", required=True, help="fi_mode=shared label PNG")
+    p.add_argument("--full", required=True, help="full-model label PNG")
+    p.add_argument("--shared", required=True, help="shared/anti-FP label PNG")
     p.add_argument("--out", required=True)
     p.add_argument("--classes", default="configs/classes.yaml")
     p.add_argument("--crop", nargs=4, type=int, default=None,
