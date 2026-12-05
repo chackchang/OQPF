@@ -85,6 +85,10 @@ class PureDualUNetTest(unittest.TestCase):
             float(self.model.decoder.film1.proj.weight.grad.abs().sum()), 0.0
         )
         self.assertGreater(
+            float(self.model.bottleneck_aspp.fuse[0].weight.grad.abs().sum()),
+            0.0,
+        )
+        self.assertGreater(
             float(self.model.style_cvae.posterior_encoder.net[0]
                   .weight.grad.abs().sum()), 0.0
         )

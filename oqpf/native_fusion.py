@@ -240,6 +240,40 @@ class PointUNetEncoder(nn.Module):
         return e1, e2, e4, e8
 
 
+class BottleneckASPP(nn.Module):
+    def __init__(self, in_ch: int = 512, branch_ch: int = 128):
+        super().__init__()
+        self.b1 = nn.Conv2d(in_ch, branch_ch, 1)
+        self.b2 = nn.Conv2d(
+            in_ch, branch_ch, 3, padding=2, dilation=2
+        )
+        self.b3 = nn.Conv2d(
+            in_ch, branch_ch, 3, padding=4, dilation=4
+        )
+        self.pool = nn.Sequential(
+            nn.AdaptiveAvgPool2d(1),
+            nn.Conv2d(in_ch, branch_ch, 1),
+        )
+        self.fuse = nn.Sequential(
+            nn.Conv2d(4 * branch_ch, in_ch, 1),
+            nn.GroupNorm(_num_groups(in_ch), in_ch),
+            nn.GELU(),
+        )
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        size = x.shape[-2:]
+        global_branch = F.interpolate(
+            self.pool(x), size=size, mode="bilinear", align_corners=False
+        )
+        out = self.fuse(torch.cat([
+            self.b1(x),
+            self.b2(x),
+            self.b3(x),
+            global_branch,
+        ], dim=1))
+        return x + out
+
+
 class PureDualUNet(nn.Module):
     def __init__(
         self, rgb_dim: int = 768, pt_dim: int = 1152, num_classes: int = 5,
@@ -284,17 +318,26 @@ class PureDualUNet(nn.Module):
         self.style_cvae = GlobalBoundaryStyleCVAE(
             2 * c8, num_classes, style_dim=style_dim
         )
+        self.bottleneck_aspp = BottleneckASPP(2 * c8, 128)
         self.decoder = StyleModulatedUNetDecoder(c1, c2, c4, c8, style_dim)
         self.img_head = nn.Conv2d(32, num_classes, 3, padding=1)
         self.quality_head = nn.Sequential(
             nn.Linear(pt_dim + 20, 128), nn.GELU(), nn.Linear(128, 1)
         )
-        self.pt_point_proj = nn.Linear(pt_dim, 64)
-        self.pt_geom_proj = nn.Linear(10, 32)
-        self.pt_fuse = nn.Linear(32 + 64 + 32, 64)
-        self.pt_fp = PointFeaturePropagation(64, k=8, hidden=64)
+        self.pt_point_proj = nn.Sequential(
+            nn.Linear(pt_dim, 256), nn.LayerNorm(256), nn.GELU()
+        )
+        self.pt_geom_proj = nn.Sequential(
+            nn.Linear(10, 64), nn.LayerNorm(64), nn.GELU()
+        )
+        self.pt_fuse = nn.Sequential(
+            nn.Linear(32 + 256 + 64, 256),
+            nn.LayerNorm(256), nn.GELU(),
+        )
+        self.pt_fp = PointFeaturePropagation(256, k=8, hidden=256)
         self.point_head = nn.Sequential(
-            nn.Linear(64, 64), nn.GELU(), nn.Linear(64, num_classes)
+            nn.Linear(256, 256), nn.LayerNorm(256), nn.GELU(),
+            nn.Linear(256, num_classes),
         )
 
     def quality_gate(self, qmap: torch.Tensor, level: int = 0) -> torch.Tensor:
@@ -478,6 +521,7 @@ class PureDualUNet(nn.Module):
             f8 = self.fuse_convs[3](
                 torch.cat([e8, w8 * q8], dim=0).unsqueeze(0)
             )[0]
+            f8 = self.bottleneck_aspp(f8.unsqueeze(0))[0]
 
             style_labels = roi_labels
             if style_labels is None and img_labels is not None:
@@ -571,7 +615,7 @@ class PureDualUNet(nn.Module):
                     ).squeeze(-1).transpose(1, 2)[0]
                     if pt_feat is None:
                         pt_feat_i = sampled.new_zeros(
-                            (sampled.shape[0], 64)
+                            (sampled.shape[0], 256)
                         )
                     else:
                         pt_feat_i = pt_feat

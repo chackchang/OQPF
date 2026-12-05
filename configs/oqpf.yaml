@@ -39,8 +39,8 @@ num_samples: 1
 
 # optimisation ---------------------------------------------------------------
 epochs: 30
-lr: 1.0e-3
-point_lr: 1.0e-4
+lr: 3.0e-4
+point_lr: 1.0e-5
 weight_decay: 0.01
 grad_clip: 1.0
 
@@ -51,8 +51,8 @@ pt_balance_ratio: 2.0    # common:rare = 2:1; 0 disables
 pt_rare_classes: [2, 3, 4]
 
 # class imbalance (class ids: 0 bg, 1 bead, 2 depression, 3 spatter, 4 lack-of-fusion)
-img_class_weights: [0.5, 1.0, 4.0, 8.0, 6.0]
-pt_class_weights:  [1.0, 1.0, 3.0, 4.0, 4.0]
+img_class_weights: [0.5, 1.0, 3.0, 3.0, 3.0]
+pt_class_weights:  [1.0, 1.0, 3.0, 3.0, 3.0]
 
 # runtime --------------------------------------------------------------------
 device: cuda

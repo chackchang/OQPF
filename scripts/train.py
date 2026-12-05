@@ -128,7 +128,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="prior style samples per RoI during validation")
     # optimisation
     p.add_argument("--epochs", default=100, type=int)
-    p.add_argument("--lr", default=1e-3, type=float)
+    p.add_argument("--lr", default=3e-4, type=float)
     p.add_argument("--point-lr", default=1e-5, type=float)
     p.add_argument("--weight-decay", default=0.01, type=float)
     p.add_argument("--grad-clip", default=1.0, type=float)
@@ -696,6 +696,9 @@ def main_native(args) -> None:
         args, device, meta
     )
     optimizer = build_optimizer(extractor, adapter, fusion, args)
+    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
+        optimizer, T_max=max(1, int(args.epochs)), eta_min=1e-6
+    )
 
     start_epoch = 0
     best_fg = -1.0
@@ -726,6 +729,7 @@ def main_native(args) -> None:
             train_loader, extractor, adapter, fusion, criterion, optimizer,
             device, args, epoch,
         )
+        train_metrics["lr"] = float(optimizer.param_groups[0]["lr"])
         print(f"[epoch {epoch:03d}] train " + json.dumps(
             {k: round(v, 4) for k, v in train_metrics.items()}
         ))
@@ -751,6 +755,7 @@ def main_native(args) -> None:
             out_dir / "last.pt", extractor, adapter, fusion, optimizer, epoch,
             best_fg, args,
         )
+        scheduler.step()
 
 
 def main() -> None:

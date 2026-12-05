@@ -50,7 +50,7 @@ def build_parser() -> argparse.ArgumentParser:
                         "band is the outer N px of the bead/bank-foot "
                         "transition. 0 disables (default); 28 px was "
                         "validated on 3120x4096 captures.")
-    p.add_argument("--defect-conf-thresh", default=0.75, type=float,
+    p.add_argument("--defect-conf-thresh", default=0.45, type=float,
                    help="minimum softmax confidence for class>=2 defects; "
                         "low-confidence defects fall back to background/bead")
     p.add_argument("--require-pt-confirm",
