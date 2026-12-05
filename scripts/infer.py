@@ -653,6 +653,8 @@ def main() -> None:
         model_args, device, meta
     )
     train_mod.load_checkpoint(cli.checkpoint, extractor, fusion, adapter)
+    extractor.eval()
+    fusion.eval()
     _native_infer(
         cli, model_args, device, cfg, extractor, adapter, fusion,
         sample_dir,
