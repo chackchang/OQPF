@@ -380,3 +380,134 @@ class TokenOQPFLoss(nn.Module):
             "priv": loss_priv,
             "align": loss_align,
         }
+
+
+class PureDualUNetLoss(nn.Module):
+    """Minimal loss for the quality-guided dual-stream U-Net ablation."""
+
+    def __init__(
+        self,
+        w_seg: float = 2.0,
+        w_quality: float = 2.0,
+        w_kl_style: float = 0.005,
+        img_class_weights: list[float] | None = None,
+        pt_class_weights: list[float] | None = None,
+    ):
+        super().__init__()
+        self.w_seg = float(w_seg)
+        self.w_quality = float(w_quality)
+        self.w_kl_style = float(w_kl_style)
+        self.img_class_weights = img_class_weights
+        self.pt_class_weights = pt_class_weights
+
+    def forward(
+        self,
+        out: dict,
+        img_labels: torch.Tensor,
+        point_labels: list[torch.Tensor],
+        token_mask: torch.Tensor,
+        img_token_valid: torch.Tensor | None = None,
+        point_valid: list[torch.Tensor] | None = None,
+        has_point_ctx: torch.Tensor | None = None,
+        roi_labels: torch.Tensor | None = None,
+        roi_boxes: torch.Tensor | None = None,
+        style_kl_scale: float = 1.0,
+    ) -> dict[str, torch.Tensor]:
+        zero = out["img_logits"].sum() * 0.0
+        c = out["img_logits"].shape[1]
+        w_img_cls = self._class_weights(
+            self.img_class_weights, out["img_logits"], c
+        )
+        w_pt_cls = self._class_weights(
+            self.pt_class_weights, out["img_logits"], c
+        )
+
+        if roi_labels is not None:
+            target = roi_labels.to(out["img_logits"].device)
+            img_ce = F.cross_entropy(
+                out["img_logits"], target, weight=w_img_cls,
+                ignore_index=255,
+            )
+            img_dice = _dice_dense(
+                out["img_logits"], target, c, w_img_cls, ignore_index=255
+            )
+        else:
+            valid = token_mask.bool()
+            if img_token_valid is not None:
+                valid = valid & img_token_valid.bool()
+            if bool(valid.any()):
+                logits = out["img_logits"][valid]
+                target = img_labels[valid]
+                img_ce = F.cross_entropy(logits, target, weight=w_img_cls)
+                img_dice = _dice_tokens(logits, target, c, w_img_cls)
+            else:
+                img_ce = img_dice = zero
+
+        if point_valid is None:
+            point_valid = [
+                torch.ones(x.shape[0], dtype=torch.bool, device=x.device)
+                for x in point_labels
+            ]
+        pt_ce, pt_dice = [], []
+        for logits, target, mask in zip(
+            out.get("pt_logits", []), point_labels, point_valid
+        ):
+            mask = mask.bool()
+            if logits.shape[1] == 0 or not bool(mask.any()):
+                continue
+            pt_ce.append(F.cross_entropy(
+                logits[0][mask], target[mask], weight=w_pt_cls
+            ))
+            pt_dice.append(_dice_points(
+                logits[0], target, mask, c, weights=None
+            ))
+        pt_ce = torch.stack(pt_ce).mean() if pt_ce else zero
+        pt_dice = torch.stack(pt_dice).mean() if pt_dice else zero
+        loss_seg = 0.5 * (img_ce + pt_ce) + 0.5 * (img_dice + pt_dice)
+
+        if out.get("s_hat") is not None and out.get("s_P") is not None:
+            loss_quality = _weighted_mean(
+                (out["s_hat"] - out["s_P"]).pow(2).squeeze(-1),
+                token_mask.float(),
+            )
+        else:
+            loss_quality = zero
+
+        loss_kl_style = zero
+        if (
+            out.get("mu_style_post") is not None
+            and out.get("mu_style_prior") is not None
+        ):
+            mu_p = out["mu_style_prior"]
+            lv_p = out["logvar_style_prior"]
+            mu_q = out["mu_style_post"]
+            lv_q = out["logvar_style_post"]
+            loss_kl_style = 0.5 * (
+                lv_p - lv_q
+                + (lv_q.exp() + (mu_q - mu_p).pow(2))
+                / lv_p.exp().clamp_min(1e-8)
+                - 1.0
+            ).sum(-1).mean()
+
+        total = (
+            self.w_seg * loss_seg
+            + self.w_quality * loss_quality
+            + self.w_kl_style * float(style_kl_scale) * loss_kl_style
+        )
+        return {
+            "total": total,
+            "seg": loss_seg,
+            "quality": loss_quality,
+            "kl_style": loss_kl_style,
+        }
+
+    @staticmethod
+    def _class_weights(value, ref: torch.Tensor, num_classes: int):
+        if value is None:
+            return None
+        weights = torch.as_tensor(
+            value, dtype=ref.dtype, device=ref.device
+        )
+        if weights.numel() != num_classes:
+            raise ValueError("class weight length does not match num_classes")
+        return weights

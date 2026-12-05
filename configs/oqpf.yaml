@@ -3,6 +3,7 @@
 
 # data -----------------------------------------------------------------------
 data_root: datasets/waam_official
+arch: pure_dual          # pure_dual | style
 train_split: train
 val_split: val            # empty string disables validation
 patch_size: 8

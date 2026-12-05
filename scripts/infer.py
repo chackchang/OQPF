@@ -253,6 +253,7 @@ def draw_yolo_visualization(
 def _fill_missing_args(args: argparse.Namespace,
                        num_classes: int) -> argparse.Namespace:
     defaults = {
+        "arch": "style",
         "patch_size": 8,
         "roi_dilate": 2,
         "max_tokens": 8192,
@@ -442,6 +443,7 @@ def _run_native_roi(
         patches_out["grid_size"],
         pt_geom_tokens=patches_out["pt_geom_tokens"],
         quality=patches_out["s_P"],
+        r_p=patches_out["r_P"],
         rgb_patches=patches_out["rgb_patches"],
         num_samples=int(num_samples),
         point_feat=patches_out["point_feat"],

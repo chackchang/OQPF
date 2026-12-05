@@ -539,6 +539,7 @@ class TokenOQPFFusionBlock(nn.Module):
         grid_size: tuple[int, int],
         pt_geom_tokens: torch.Tensor | None = None,  # [B,N,20]
         quality: torch.Tensor | None = None,  # [B,N,1]
+        r_p: torch.Tensor | None = None,        # [B,N,3]
         rgb_patches: torch.Tensor | None = None,  # [B,N,3,8,8]
         roi_labels: torch.Tensor | None = None,   # [B,H,W], 255 = padding
         img_labels: torch.Tensor | None = None,   # [B,N,8,8]

@@ -109,6 +109,9 @@ def build_parser() -> argparse.ArgumentParser:
                    action="store_false")
     p.add_argument("--local-scale-init", default=0.1, type=float)
     p.add_argument("--data-root", default=None, type=str)
+    p.add_argument("--arch", default="pure_dual",
+                   choices=("pure_dual", "style"),
+                   help="fusion architecture")
     p.add_argument("--augment", action=argparse.BooleanOptionalAction,
                    default=True,
                    help="synchronized 2D/3D geometry + RGB photometric augment")
@@ -410,8 +413,10 @@ def build_native_loaders(args):
 def build_components_native(args, device, meta):
     from oqpf.native_adapter import NativeAdapter
     from oqpf.native_fusion import TokenOQPFFusionBlock
-    from oqpf.native_losses import TokenOQPFLoss
+    from oqpf.native_losses import PureDualUNetLoss, TokenOQPFLoss
     from oqpf.pfa import PatchFeatureExtractor
+
+    arch = str(getattr(args, "arch", "pure_dual"))
 
     extractor = PatchFeatureExtractor(
         device=device,
@@ -437,38 +442,54 @@ def build_components_native(args, device, meta):
         quality_radius=args.quality_radius,
         point_norm=args.point_norm,
     ).to(device)
-    fusion = TokenOQPFFusionBlock(
-        num_classes=args.num_classes,
-        d=args.d,
-        latent=args.latent,
-        vae_hidden=args.vae_hidden,
-        pt_knn=args.pt_knn,
-        patch_size=args.patch_size,
-        local_radius=args.local_radius,
-        local_radius_rgb=args.local_radius_rgb,
-        local_radius_point=args.local_radius_point,
-        local_mode=args.local_mode,
-        local_apply_rgb=args.local_apply_rgb,
-        local_apply_point=args.local_apply_point,
-        local_scale_init=args.local_scale_init,
-        pt_use_fused=args.pt_use_fused,
-        style_dim=getattr(args, "style_dim", 32),
-    ).to(device)
-    criterion = TokenOQPFLoss(
-        w_seg=args.w_seg,
-        w_seg_shared=getattr(args, "w_seg_shared", 0.0),
-        w_cal=args.w_cal,
-        w_kl=args.w_kl,
-        w_quality=args.w_quality,
-        w_priv=args.w_priv,
-        w_align=args.w_align,
-        w_kl_style=getattr(args, "w_kl_style", 0.005),
-        w_proto_sep=getattr(args, "w_proto_sep", 0.01),
-        img_class_weights=args.img_class_weights,
-        pt_class_weights=args.pt_class_weights,
-        pt_balance_ratio=args.pt_balance_ratio,
-        pt_rare_classes=args.pt_rare_classes,
-    )
+    if arch == "pure_dual":
+        from oqpf.pure_dual import PureDualUNetFusionBlock
+
+        fusion = PureDualUNetFusionBlock(
+            num_classes=args.num_classes,
+            patch_size=args.patch_size,
+            style_dim=getattr(args, "style_dim", 32),
+        ).to(device)
+        criterion = PureDualUNetLoss(
+            w_seg=args.w_seg,
+            w_quality=args.w_quality,
+            w_kl_style=getattr(args, "w_kl_style", 0.005),
+            img_class_weights=args.img_class_weights,
+            pt_class_weights=args.pt_class_weights,
+        )
+    else:
+        fusion = TokenOQPFFusionBlock(
+            num_classes=args.num_classes,
+            d=args.d,
+            latent=args.latent,
+            vae_hidden=args.vae_hidden,
+            pt_knn=args.pt_knn,
+            patch_size=args.patch_size,
+            local_radius=args.local_radius,
+            local_radius_rgb=args.local_radius_rgb,
+            local_radius_point=args.local_radius_point,
+            local_mode=args.local_mode,
+            local_apply_rgb=args.local_apply_rgb,
+            local_apply_point=args.local_apply_point,
+            local_scale_init=args.local_scale_init,
+            pt_use_fused=args.pt_use_fused,
+            style_dim=getattr(args, "style_dim", 32),
+        ).to(device)
+        criterion = TokenOQPFLoss(
+            w_seg=args.w_seg,
+            w_seg_shared=getattr(args, "w_seg_shared", 0.0),
+            w_cal=args.w_cal,
+            w_kl=args.w_kl,
+            w_quality=args.w_quality,
+            w_priv=args.w_priv,
+            w_align=args.w_align,
+            w_kl_style=getattr(args, "w_kl_style", 0.005),
+            w_proto_sep=getattr(args, "w_proto_sep", 0.01),
+            img_class_weights=args.img_class_weights,
+            pt_class_weights=args.pt_class_weights,
+            pt_balance_ratio=args.pt_balance_ratio,
+            pt_rare_classes=args.pt_rare_classes,
+        )
     return extractor, adapter, fusion, criterion
 
 
@@ -516,6 +537,7 @@ def run_forward_native(
         patches["grid_size"],
         pt_geom_tokens=patches["pt_geom_tokens"],
         quality=patches["s_P"],
+        r_p=patches["r_P"],
         rgb_patches=patches["rgb_patches"],
         roi_labels=roi_labels,
         img_labels=img_labels,
