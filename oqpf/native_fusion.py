@@ -404,6 +404,7 @@ class PureDualUNet(nn.Module):
         roi_boxes=None, num_samples: int = 1,
         point_feat=None, point_xyz=None, point_geom=None, point_uv=None,
         point_token=None, point_valid=None,
+        return_token_features: bool = False,
     ):
         b, n, _ = rgb_tokens.shape
         token_mask = token_mask.bool()
@@ -422,12 +423,14 @@ class PureDualUNet(nn.Module):
         gy, gx = int(grid_size[0]), int(grid_size[1])
         boxes = []
         logits_list, probs_list, unc_list, hr_list = [], [], [], []
+        token_features = []
         style_out = None
         z_style = None
 
         for i in range(b):
             valid = token_mask[i].bool()
             if not bool(valid.any()):
+                token_features.append({})
                 continue
             coords = patch_coords[i][valid].long()
             y0, x0 = int(coords[:, 0].min()), int(coords[:, 1].min())
@@ -522,6 +525,13 @@ class PureDualUNet(nn.Module):
                 torch.cat([e8, w8 * q8], dim=0).unsqueeze(0)
             )[0]
             f8 = self.bottleneck_aspp(f8.unsqueeze(0))[0]
+            if return_token_features:
+                rel = coords - coords.new_tensor([y0, x0])
+                token_features.append({
+                    "image": e8[:, rel[:, 0], rel[:, 1]].transpose(0, 1),
+                    "point": q8[:, rel[:, 0], rel[:, 1]].transpose(0, 1),
+                    "fused": f8[:, rel[:, 0], rel[:, 1]].transpose(0, 1),
+                })
 
             style_labels = roi_labels
             if style_labels is None and img_labels is not None:
@@ -642,6 +652,7 @@ class PureDualUNet(nn.Module):
             "img_logits": img_logits,
             "img_probs_mc": img_probs_mc,
             "img_uncertainty": img_uncertainty,
+            "token_features": token_features if return_token_features else None,
             "roi_boxes": boxes_t,
             "z_style": z_style,
             "mu_style_prior": style_out["mu_prior"] if style_out else None,

@@ -435,6 +435,7 @@ def run_forward_native(
     roi_boxes: torch.Tensor | None = None,
     img_labels: torch.Tensor | None = None,
     num_samples: int = 1,
+    return_token_features: bool = False,
 ):
     patches = adapter(
         batch["rgb_patches"],
@@ -470,6 +471,7 @@ def run_forward_native(
         point_uv=patches["point_uv"],
         point_token=patches["point_token"],
         point_valid=patches["point_valid"],
+        return_token_features=return_token_features,
     )
     return out, patches
 
