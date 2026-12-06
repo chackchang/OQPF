@@ -99,7 +99,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="set to an empty string to skip validation")
     p.add_argument("--classes", default=str(CLASSES_PATH), type=str,
                    help="class definition YAML; num_classes is derived from it")
-    p.add_argument("--num-workers", default=0, type=int)
+    p.add_argument("--num-workers", default=4, type=int)
     # backbones
     p.add_argument("--rgb-backbone", default="vit_base_patch8_224_dino", type=str)
     p.add_argument("--rgb-ckpt", default="", type=str,
@@ -288,7 +288,8 @@ def per_class_iou_recall(cm: torch.Tensor):
 
 
 def save_checkpoint(
-    path: Path, extractor, adapter, fusion, optimizer, epoch, best_fg, args
+    path: Path, extractor, adapter, fusion, optimizer, epoch, best_fg, args,
+    best_defect: float | None = None,
 ):
     ckpt = {
         "epoch": epoch,
@@ -297,6 +298,8 @@ def save_checkpoint(
         "optimizer": optimizer.state_dict(),
         "args": vars(args),
     }
+    if best_defect is not None:
+        ckpt["best_defect_miou"] = best_defect
     if extractor.finetune_point_blocks > 0:
         ckpt["point_backbone"] = extractor.backbone.xyz_backbone.state_dict()
     ckpt["adapter"] = {
@@ -350,10 +353,31 @@ def load_checkpoint(
     return ckpt
 
 
+def _worker_init_fn(worker_id: int) -> None:
+    """Give every DataLoader worker an independent augmentation RNG."""
+    info = torch.utils.data.get_worker_info()
+    if info is None:
+        return
+    dataset = info.dataset
+    if hasattr(dataset, "_aug_rng"):
+        base = int(getattr(dataset, "seed", 0))
+        dataset._aug_rng = np.random.default_rng(
+            base + 20261203 + int(worker_id)
+        )
+
+
 def build_native_loaders(args):
     from torch.utils.data import DataLoader
 
     from dataset.native_dataset import build_native_dataset, collate_native
+
+    num_workers = int(getattr(args, "num_workers", 0))
+    loader_kwargs = {
+        "num_workers": num_workers,
+        "pin_memory": True,
+        "persistent_workers": num_workers > 0,
+        "worker_init_fn": _worker_init_fn if num_workers > 0 else None,
+    }
 
     rare_oversample = {}
     if int(getattr(args, "oversample_class3", 1)) > 1:
@@ -379,9 +403,8 @@ def build_native_loaders(args):
         train_set,
         batch_size=args.batch_size,
         shuffle=True,
-        num_workers=args.num_workers,
         collate_fn=collate_native,
-        pin_memory=False,
+        **loader_kwargs,
     )
 
     meta = train_set._read_meta(train_set.samples[0])
@@ -405,9 +428,8 @@ def build_native_loaders(args):
                 val_set,
                 batch_size=args.batch_size,
                 shuffle=False,
-                num_workers=args.num_workers,
                 collate_fn=collate_native,
-                pin_memory=False,
+                **loader_kwargs,
             )
         except FileNotFoundError:
             print(f"[warn] no '{args.val_split}' split; validation disabled")
@@ -705,6 +727,14 @@ def evaluate_native(
 
     img_iou, img_rec, img_sup = per_class_iou_recall(cm_img_frame)
     pt_iou, pt_rec, pt_sup = per_class_iou_recall(cm_pt_frame)
+
+    def _iou_at(values, c):
+        return float(values[c]) if c < len(values) else 0.0
+
+    defect_miou = (
+        0.35 * _iou_at(img_iou, 2) + 0.35 * _iou_at(pt_iou, 2)
+        + 0.15 * _iou_at(img_iou, 4) + 0.15 * _iou_at(pt_iou, 4)
+    )
     per_class = {}
     for c in range(n_cls):
         per_class[f"img_c{c}_iou"] = float(img_iou[c])
@@ -735,6 +765,8 @@ def evaluate_native(
         "fg_img_miou": frame_i_fg,
         "fg_pt_miou": frame_p_fg,
         "fg_miou": fg_miou,
+        # defect-weighted selection score: depression 70%, LOF 30%
+        "defect_miou": defect_miou,
         # aliases used by the training loop / logging
         "img_miou": frame_i,
         "img_f1": frame_i_f1,
@@ -781,6 +813,7 @@ def main_native(args) -> None:
 
     start_epoch = 0
     best_fg = -1.0
+    best_defect = -1.0
     if args.resume:
         ckpt = load_checkpoint(
             args.resume, extractor, fusion, adapter,
@@ -788,6 +821,12 @@ def main_native(args) -> None:
         )
         start_epoch = int(ckpt.get("epoch", -1)) + 1
         best_fg = float(ckpt.get("best_fg_miou", -1.0))
+        best_defect = float(ckpt.get("best_defect_miou", -1.0))
+        if not args.eval_only and start_epoch > 0:
+            # The scheduler is rebuilt from scratch; fast-forward it so the
+            # resumed epoch gets the same LR it would have had in one run.
+            for _ in range(start_epoch):
+                scheduler.step()
 
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -838,21 +877,35 @@ def main_native(args) -> None:
             print(f"[epoch {epoch:03d}] val " + json.dumps(
                 {k: round(v, 4) for k, v in val_metrics.items()}
             ))
-            score = val_metrics["fg_miou"]
-            if score > best_fg:
-                best_fg = score
+            score = val_metrics["defect_miou"]
+            if val_metrics["fg_miou"] > best_fg:
+                best_fg = val_metrics["fg_miou"]
+            if score > best_defect:
+                best_defect = score
                 save_checkpoint(
                     out_dir / "best.pt", extractor, adapter, fusion, optimizer,
-                    epoch, best_fg, args,
+                    epoch, best_fg, args, best_defect=best_defect,
+                )
+                save_checkpoint(
+                    out_dir / "best_defect.pt", extractor, adapter, fusion,
+                    optimizer, epoch, best_fg, args,
+                    best_defect=best_defect,
                 )
                 print(
-                    f"[epoch {epoch:03d}] saved best.pt "
-                    f"(fg_miou={best_fg:.4f})"
+                    f"[epoch {epoch:03d}] saved best.pt/best_defect.pt "
+                    f"(defect_miou={best_defect:.4f}, fg_miou={best_fg:.4f})"
                 )
         save_checkpoint(
             out_dir / "last.pt", extractor, adapter, fusion, optimizer, epoch,
-            best_fg, args,
+            best_fg, args, best_defect=best_defect,
         )
+        if epoch % 5 == 0:
+            snap = out_dir / f"epoch_{epoch:03d}.pt"
+            save_checkpoint(
+                snap, extractor, adapter, fusion, optimizer, epoch,
+                best_fg, args, best_defect=best_defect,
+            )
+            print(f"[epoch {epoch:03d}] saved snapshot {snap.name}")
         scheduler.step()
 
 

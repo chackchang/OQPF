@@ -20,7 +20,7 @@ point_norm: pca_fixed
 point_scale: [50.0, 50.0, 5.0]
 quality_radius: 1         # r_P/s_P computed on a 3x3 token neighbourhood
 classes: configs/classes.yaml
-num_workers: 0
+num_workers: 4
 
 # backbones ------------------------------------------------------------------
 rgb_backbone: vit_base_patch8_224_dino
