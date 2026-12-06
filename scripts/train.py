@@ -733,7 +733,8 @@ def main_native(args) -> None:
     best_fg = -1.0
     if args.resume:
         ckpt = load_checkpoint(
-            args.resume, extractor, fusion, adapter, optimizer
+            args.resume, extractor, fusion, adapter,
+            None if args.eval_only else optimizer,
         )
         start_epoch = int(ckpt.get("epoch", -1)) + 1
         best_fg = float(ckpt.get("best_fg_miou", -1.0))
