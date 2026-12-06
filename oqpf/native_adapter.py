@@ -28,12 +28,12 @@ logger = logging.getLogger(__name__)
 
 def point_geometry(
     xyz: torch.Tensor,
-    k_micro: int = 16,
+    k_micro: int = 8,
     k_macro: int = 128,
 ) -> torch.Tensor:
     """Per-point 10-d multi-scale geometry descriptor.
 
-    ``[xyz, xyz - mean(k=16 NN), xyz - mean(k=128 NN),
+    ``[xyz, xyz - mean(k=8 NN), xyz - mean(k=128 NN),
     z - mean_z(k=128 NN)]``. ``xyz`` is the adapter-normalised coordinate;
     all three residual blocks are local and therefore invariant to global
     translation and workpiece tilt.

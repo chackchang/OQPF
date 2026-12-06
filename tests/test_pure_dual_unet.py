@@ -73,10 +73,10 @@ class PureDualUNetTest(unittest.TestCase):
         losses["total"].backward()
         self.assertGreater(float(losses["kl_style"].detach()), 0.0)
         self.assertGreater(
-            float(self.model.rgb_encoder.e1[0].weight.grad.abs().sum()), 0.0
+            float(self.model.rgb_encoder.e1.conv1.weight.grad.abs().sum()), 0.0
         )
         self.assertGreater(
-            float(self.model.pt_encoder.e1[0].weight.grad.abs().sum()), 0.0
+            float(self.model.pt_encoder.e1.conv1.weight.grad.abs().sum()), 0.0
         )
         self.assertGreater(
             float(self.model.quality_convs[0].weight.grad.abs().sum()), 0.0
@@ -109,13 +109,13 @@ class PureDualUNetTest(unittest.TestCase):
         self.assertTrue(bool(balanced[target == 2].all()))
         self.assertEqual(int(balanced.sum()), 4)
 
-    def test_quality_gate_masks_empty_points(self):
+    def test_quality_gate_has_learned_floor(self):
         qmap = torch.zeros(1, 4, 8, 8)
-        qmap[:, 3] = 0.0
         gate = self.model.quality_gate(qmap, 0)
-        self.assertEqual(float(gate.detach().abs().max()), 0.0)
-        qmap[:, 3] = 1.0
-        self.assertGreater(float(self.model.quality_gate(qmap, 0).detach().max()), 0.0)
+        floor = torch.sigmoid(self.model.gate_floors[0]).detach()
+        self.assertTrue(bool((gate >= floor).all()))
+        self.assertGreater(float(gate.detach().max()), 0.0)
+        self.assertLessEqual(float(gate.detach().max()), 1.0)
 
     def test_mc_inference(self):
         self.model.eval()

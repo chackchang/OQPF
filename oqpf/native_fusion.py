@@ -21,6 +21,31 @@ def _num_groups(channels: int) -> int:
     return 1
 
 
+class _ResidualEncoderBlock(nn.Module):
+    """Two-conv residual block with optional stride-2 channel projection."""
+
+    def __init__(self, in_ch: int, out_ch: int, stride: int = 1):
+        super().__init__()
+        self.conv1 = nn.Conv2d(
+            in_ch, out_ch, 3, stride=stride, padding=1, bias=False
+        )
+        self.norm1 = nn.GroupNorm(_num_groups(out_ch), out_ch)
+        self.conv2 = nn.Conv2d(
+            out_ch, out_ch, 3, padding=1, bias=False
+        )
+        self.norm2 = nn.GroupNorm(_num_groups(out_ch), out_ch)
+        self.skip = (
+            nn.Identity()
+            if stride == 1 and in_ch == out_ch
+            else nn.Conv2d(in_ch, out_ch, 1, stride=stride, bias=False)
+        )
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        h = F.gelu(self.norm1(self.conv1(x)))
+        h = self.norm2(self.conv2(h))
+        return F.gelu(h + self.skip(x))
+
+
 class _ConvBlock(nn.Module):
     def __init__(self, in_ch: int, out_ch: int):
         super().__init__()
@@ -215,22 +240,10 @@ class PointUNetEncoder(nn.Module):
     def __init__(self, in_ch: int = 11, c1: int = 32, c2: int = 64,
                  c4: int = 128, c8: int = 256):
         super().__init__()
-        self.e1 = nn.Sequential(
-            nn.Conv2d(in_ch, c1, 3, padding=1),
-            nn.GroupNorm(_num_groups(c1), c1), nn.GELU(),
-        )
-        self.e2 = nn.Sequential(
-            nn.Conv2d(c1, c2, 3, stride=2, padding=1),
-            nn.GroupNorm(_num_groups(c2), c2), nn.GELU(),
-        )
-        self.e4 = nn.Sequential(
-            nn.Conv2d(c2, c4, 3, stride=2, padding=1),
-            nn.GroupNorm(_num_groups(c4), c4), nn.GELU(),
-        )
-        self.e8 = nn.Sequential(
-            nn.Conv2d(c4, c8, 3, stride=2, padding=1),
-            nn.GroupNorm(_num_groups(c8), c8), nn.GELU(),
-        )
+        self.e1 = _ResidualEncoderBlock(in_ch, c1, stride=1)
+        self.e2 = _ResidualEncoderBlock(c1, c2, stride=2)
+        self.e4 = _ResidualEncoderBlock(c2, c4, stride=2)
+        self.e8 = _ResidualEncoderBlock(c4, c8, stride=2)
 
     def forward(self, x):
         e1 = self.e1(x)
@@ -286,22 +299,10 @@ class PureDualUNet(nn.Module):
         self.style_dim = int(style_dim)
         self.c1, self.c2, self.c4, self.c8 = c1, c2, c4, c8
         self.rgb_encoder = nn.Module()
-        self.rgb_encoder.e1 = nn.Sequential(
-            nn.Conv2d(3, c1, 3, padding=1),
-            nn.GroupNorm(_num_groups(c1), c1), nn.GELU(),
-        )
-        self.rgb_encoder.e2 = nn.Sequential(
-            nn.Conv2d(c1, c2, 3, stride=2, padding=1),
-            nn.GroupNorm(_num_groups(c2), c2), nn.GELU(),
-        )
-        self.rgb_encoder.e4 = nn.Sequential(
-            nn.Conv2d(c2, c4, 3, stride=2, padding=1),
-            nn.GroupNorm(_num_groups(c4), c4), nn.GELU(),
-        )
-        self.rgb_encoder.e8 = nn.Sequential(
-            nn.Conv2d(c4, c8, 3, stride=2, padding=1),
-            nn.GroupNorm(_num_groups(c8), c8), nn.GELU(),
-        )
+        self.rgb_encoder.e1 = _ResidualEncoderBlock(3, c1, stride=1)
+        self.rgb_encoder.e2 = _ResidualEncoderBlock(c1, c2, stride=2)
+        self.rgb_encoder.e4 = _ResidualEncoderBlock(c2, c4, stride=2)
+        self.rgb_encoder.e8 = _ResidualEncoderBlock(c4, c8, stride=2)
         self.pt_encoder = PointUNetEncoder(11, c1, c2, c4, c8)
         self.rgb_token_proj = nn.Linear(rgb_dim, c8)
         self.pt_token_proj = nn.Linear(pt_dim, c8)
@@ -342,14 +343,11 @@ class PureDualUNet(nn.Module):
         )
 
     def quality_gate(self, qmap: torch.Tensor, level: int = 0) -> torch.Tensor:
-        """Adaptive floor gate; hard point mask only at shallow scales."""
+        """Adaptive gate with a learned lower bound; no hard point mask."""
         floor = torch.sigmoid(self.gate_floors[level])
-        gate = floor + (1.0 - floor) * torch.sigmoid(
+        return floor + (1.0 - floor) * torch.sigmoid(
             self.quality_convs[level](qmap)
         )
-        if level < 2:
-            gate = gate * qmap[:, 3:4]
-        return gate
 
     def _rgb_canvas(self, patches, coords, y0, x0, y1, x1):
         p = self.patch_size

@@ -27,16 +27,16 @@ rgb_pretrained: true
 xyz_backbone: Point_MAE
 point_ckpt: checkpoints/pointmae_pretrain.pth
 point_pretrained: true
-group_size: 128
-num_group: 1024
-finetune_point_blocks: 2
-finetune_point_stem: false
+group_size: 64
+num_group: 2048
+finetune_point_blocks: 4
+finetune_point_stem: true
 
 # global style CVAE ----------------------------------------------------------
 style_dim: 32
 w_kl_style: 0.005
 style_kl_warmup: 5
-num_samples: 1
+num_samples: 4
 
 # optimisation ---------------------------------------------------------------
 epochs: 30
@@ -48,12 +48,12 @@ grad_clip: 1.0
 # loss -----------------------------------------------------------------------
 w_seg: 2.0
 w_quality: 2.0
-pt_balance_ratio: 2.0    # common:rare = 2:1; 0 disables
+pt_balance_ratio: 0.0    # disabled: keep hard boundary points
 pt_rare_classes: [2, 3, 4]
 
 # class imbalance (class ids: 0 bg, 1 bead, 2 depression, 3 spatter, 4 lack-of-fusion)
-img_class_weights: [1.0, 1.5, 2.0, 2.0, 2.0]
-pt_class_weights:  [1.0, 1.5, 2.0, 2.0, 2.0]
+img_class_weights: [1.0, 1.2, 4.5, 4.5, 4.5]
+pt_class_weights:  [1.0, 1.2, 4.5, 4.5, 4.5]
 
 # runtime --------------------------------------------------------------------
 device: cuda

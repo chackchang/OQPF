@@ -23,52 +23,62 @@ def _weighted_class_mean(loss: torch.Tensor, weights: torch.Tensor | None):
     return (loss * w).sum() / w.sum().clamp_min(1e-6)
 
 
-def _dice_tokens(
+TVERSKY_ALPHA = 0.3
+TVERSKY_BETA = 0.7
+
+
+def _tversky_tokens(
     logits: torch.Tensor, target: torch.Tensor, num_classes: int,
     weights: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    """Dice for ``[M,C,H,W]`` logits and ``[M,H,W]`` targets."""
+    """Recall-oriented Tversky loss for ``[M,C,H,W]`` logits."""
     probs = logits.softmax(1)
     onehot = F.one_hot(target, num_classes).permute(0, 3, 1, 2).float()
     dims = (0, 2, 3)
-    inter = (probs * onehot).sum(dims)
-    union = probs.sum(dims) + onehot.sum(dims)
-    return _weighted_class_mean(
-        1.0 - (2.0 * inter + 1.0) / (union + 1.0), weights
+    tp = (probs * onehot).sum(dims)
+    fp = (probs * (1.0 - onehot)).sum(dims)
+    fn = ((1.0 - probs) * onehot).sum(dims)
+    index = (tp + 1.0) / (
+        tp + TVERSKY_ALPHA * fp + TVERSKY_BETA * fn + 1.0
     )
+    return _weighted_class_mean(1.0 - index, weights)
 
 
-def _dice_points(
+def _tversky_points(
     logits: torch.Tensor, target: torch.Tensor, mask: torch.Tensor,
     num_classes: int, weights: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    """Dice for ``[N,C]`` logits, ``[N]`` targets, ``[N]`` mask."""
+    """Recall-oriented Tversky loss for ``[N,C]`` point logits."""
     p = logits[mask].softmax(-1)
     t = F.one_hot(target[mask], num_classes).float()
-    inter = (p * t).sum(0)
-    union = p.sum(0) + t.sum(0)
-    return _weighted_class_mean(
-        1.0 - (2.0 * inter + 1.0) / (union + 1.0), weights
+    tp = (p * t).sum(0)
+    fp = (p * (1.0 - t)).sum(0)
+    fn = ((1.0 - p) * t).sum(0)
+    index = (tp + 1.0) / (
+        tp + TVERSKY_ALPHA * fp + TVERSKY_BETA * fn + 1.0
     )
+    return _weighted_class_mean(1.0 - index, weights)
 
 
-def _dice_dense(
+def _tversky_dense(
     logits: torch.Tensor, target: torch.Tensor, num_classes: int,
     weights: torch.Tensor | None = None, ignore_index: int = 255,
 ) -> torch.Tensor:
-    """Dice for dense ``[B,C,H,W]`` logits and ``[B,H,W]`` targets."""
+    """Recall-oriented Tversky loss for dense logits."""
     losses = []
     for b in range(logits.shape[0]):
         valid = target[b] != ignore_index
         if not bool(valid.any()):
             continue
-        p = logits[b].softmax(0)[:, valid]          # [C,M]
-        t = F.one_hot(target[b][valid], num_classes).float().T  # [C,M]
-        inter = (p * t).sum(1)
-        union = p.sum(1) + t.sum(1)
-        losses.append(_weighted_class_mean(
-            1.0 - (2.0 * inter + 1.0) / (union + 1.0), weights
-        ))
+        p = logits[b].softmax(0)[:, valid]
+        t = F.one_hot(target[b][valid], num_classes).float().T
+        tp = (p * t).sum(1)
+        fp = (p * (1.0 - t)).sum(1)
+        fn = ((1.0 - p) * t).sum(1)
+        index = (tp + 1.0) / (
+            tp + TVERSKY_ALPHA * fp + TVERSKY_BETA * fn + 1.0
+        )
+        losses.append(_weighted_class_mean(1.0 - index, weights))
     if not losses:
         return logits.sum() * 0.0
     return torch.stack(losses).mean()
@@ -165,7 +175,7 @@ class PureDualUNetLoss(nn.Module):
                 out["img_logits"], target, weight=w_img_cls,
                 ignore_index=255,
             )
-            img_dice = _dice_dense(
+            img_dice = _tversky_dense(
                 out["img_logits"], target, c, w_img_cls, ignore_index=255
             )
         else:
@@ -176,7 +186,7 @@ class PureDualUNetLoss(nn.Module):
                 logits = out["img_logits"][valid]
                 target = img_labels[valid]
                 img_ce = F.cross_entropy(logits, target, weight=w_img_cls)
-                img_dice = _dice_tokens(logits, target, c, w_img_cls)
+                img_dice = _tversky_tokens(logits, target, c, w_img_cls)
             else:
                 img_ce = img_dice = zero
 
@@ -196,7 +206,7 @@ class PureDualUNetLoss(nn.Module):
             pt_ce.append(F.cross_entropy(
                 logits[0][mask], target[mask], weight=w_pt_cls
             ))
-            pt_dice.append(_dice_points(
+            pt_dice.append(_tversky_points(
                 logits[0], target, mask, c, weights=w_pt_cls
             ))
         pt_ce = torch.stack(pt_ce).mean() if pt_ce else zero
