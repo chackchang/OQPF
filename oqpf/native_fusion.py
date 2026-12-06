@@ -309,6 +309,7 @@ class PureDualUNet(nn.Module):
         self.quality_convs = nn.ModuleList([
             nn.Conv2d(4, 1, 1) for _ in range(4)
         ])
+        self.gate_floors = nn.Parameter(torch.full((4,), -1.7))
         self.fuse_convs = nn.ModuleList([
             nn.Conv2d(2 * c1, 2 * c1, 1),
             nn.Conv2d(2 * c2, 2 * c2, 1),
@@ -341,10 +342,14 @@ class PureDualUNet(nn.Module):
         )
 
     def quality_gate(self, qmap: torch.Tensor, level: int = 0) -> torch.Tensor:
-        """Sigmoid quality gate, hard-masked by the point-presence channel."""
-        return torch.sigmoid(
+        """Adaptive floor gate; hard point mask only at shallow scales."""
+        floor = torch.sigmoid(self.gate_floors[level])
+        gate = floor + (1.0 - floor) * torch.sigmoid(
             self.quality_convs[level](qmap)
-        ) * qmap[:, 3:4]
+        )
+        if level < 2:
+            gate = gate * qmap[:, 3:4]
+        return gate
 
     def _rgb_canvas(self, patches, coords, y0, x0, y1, x1):
         p = self.patch_size

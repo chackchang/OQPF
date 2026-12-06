@@ -62,7 +62,8 @@ class NativeAdapter(nn.Module):
         grid_size: tuple[int, int] = (512, 390),
         native_hw: tuple[int, int] = (4096, 3120),
         quality_radius: int = 1,
-        point_norm: str = "axis",
+        point_norm: str = "pca_fixed",
+        point_scale: list[float] | tuple[float, ...] | None = None,
     ):
         super().__init__()
         self.features = features
@@ -71,6 +72,12 @@ class NativeAdapter(nn.Module):
         self.native_hw = (int(native_hw[0]), int(native_hw[1]))
         self.quality_radius = int(quality_radius)
         self.point_norm = str(point_norm)
+        self.point_scale = (
+            [50.0, 50.0, 5.0] if point_scale is None
+            else [float(v) for v in point_scale]
+        )
+        if len(self.point_scale) != 3:
+            raise ValueError("point_scale must contain three values")
         self.group_size = int(
             getattr(features.backbone.xyz_backbone, "group_size", 128)
         )
@@ -101,6 +108,29 @@ class NativeAdapter(nn.Module):
         if self.point_norm == "axis":
             std = centered.std(dim=0, unbiased=False).clamp_min(1e-3)
             return centered / (2.0 * std)
+        if self.point_norm == "iso_fixed":
+            return centered / max(self.point_scale[0], 1e-3)
+        if self.point_norm == "pca_fixed":
+            scale = torch.as_tensor(
+                self.point_scale, device=xyz.device, dtype=xyz.dtype
+            )
+            try:
+                if (
+                    centered.shape[0] < 3
+                    or not bool(torch.isfinite(centered).all())
+                ):
+                    raise ValueError("degenerate point cloud")
+                _, _, vh = torch.linalg.svd(centered, full_matrices=False)
+                if float(torch.linalg.det(vh).detach()) < 0.0:
+                    vh = vh.clone()
+                    vh[-1] = -vh[-1]
+                aligned = centered @ vh.transpose(0, 1)
+                out = aligned / scale.clamp_min(1e-3)
+                if not bool(torch.isfinite(out).all()):
+                    raise ValueError("non-finite PCA normalization")
+                return out
+            except Exception:
+                return centered / max(self.point_scale[0], 1e-3)
         raise ValueError(f"unknown point_norm: {self.point_norm}")
 
     @staticmethod

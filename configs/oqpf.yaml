@@ -14,7 +14,8 @@ roi_mode: per_instance    # one item per bead; "union" keeps the old behavior
 roi_class: 1
 point_include_background: true
 augment: true             # synchronized 2D/3D geometry + RGB photometric augmentation
-point_norm: axis
+point_norm: pca_fixed
+point_scale: [50.0, 50.0, 5.0]
 quality_radius: 1         # r_P/s_P computed on a 3x3 token neighbourhood
 classes: configs/classes.yaml
 num_workers: 0
@@ -51,8 +52,8 @@ pt_balance_ratio: 2.0    # common:rare = 2:1; 0 disables
 pt_rare_classes: [2, 3, 4]
 
 # class imbalance (class ids: 0 bg, 1 bead, 2 depression, 3 spatter, 4 lack-of-fusion)
-img_class_weights: [0.5, 1.0, 3.0, 3.0, 3.0]
-pt_class_weights:  [1.0, 1.0, 3.0, 3.0, 3.0]
+img_class_weights: [1.0, 1.5, 2.0, 2.0, 2.0]
+pt_class_weights:  [1.0, 1.5, 2.0, 2.0, 2.0]
 
 # runtime --------------------------------------------------------------------
 device: cuda

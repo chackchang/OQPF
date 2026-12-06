@@ -78,8 +78,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-point-include-background", dest="point_include_background",
                    action="store_false",
                    help="train the point head on foreground points only")
-    p.add_argument("--point-norm", default="axis", choices=("none", "unit", "axis"),
+    p.add_argument("--point-norm", default="pca_fixed",
+                   choices=("none", "unit", "axis", "pca_fixed", "iso_fixed"),
                    help="point cloud normalization before Point-MAE")
+    p.add_argument("--point-scale", nargs=3, type=float,
+                   default=[50.0, 50.0, 5.0],
+                   help="fixed physical scale for pca_fixed/iso_fixed")
     p.add_argument("--quality-radius", default=1, type=int,
                    help="token neighbourhood used for r_P/s_P plane fitting")
     p.add_argument("--data-root", default=None, type=str)
@@ -396,6 +400,7 @@ def build_components_native(args, device, meta):
         native_hw=native_hw,
         quality_radius=args.quality_radius,
         point_norm=args.point_norm,
+        point_scale=getattr(args, "point_scale", [50.0, 50.0, 5.0]),
     ).to(device)
     fusion = PureDualUNet(
         num_classes=args.num_classes,

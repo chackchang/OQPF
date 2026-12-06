@@ -197,7 +197,7 @@ class PureDualUNetLoss(nn.Module):
                 logits[0][mask], target[mask], weight=w_pt_cls
             ))
             pt_dice.append(_dice_points(
-                logits[0], target, mask, c, weights=None
+                logits[0], target, mask, c, weights=w_pt_cls
             ))
         pt_ce = torch.stack(pt_ce).mean() if pt_ce else zero
         pt_dice = torch.stack(pt_dice).mean() if pt_dice else zero
