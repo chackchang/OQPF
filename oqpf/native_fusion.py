@@ -310,7 +310,7 @@ class PureDualUNet(nn.Module):
         self.quality_convs = nn.ModuleList([
             nn.Conv2d(4, 1, 1) for _ in range(4)
         ])
-        self.gate_floors = nn.Parameter(torch.full((4,), -1.7))
+        self.gate_floors = nn.Parameter(torch.full((4,), -0.5))
         self.fuse_convs = nn.ModuleList([
             nn.Conv2d(2 * c1, 2 * c1, 1),
             nn.Conv2d(2 * c2, 2 * c2, 1),
@@ -404,7 +404,7 @@ class PureDualUNet(nn.Module):
         self, rgb_tokens, pt_tokens, patch_coords, token_mask,
         token_has_point, grid_size, pt_geom_tokens=None, quality=None,
         r_p=None, rgb_patches=None, roi_labels=None, img_labels=None,
-        roi_boxes=None, num_samples: int = 1,
+        roi_boxes=None, num_samples: int = 4,
         point_feat=None, point_xyz=None, point_geom=None, point_uv=None,
         point_token=None, point_valid=None,
         return_token_features: bool = False,
@@ -548,9 +548,14 @@ class PureDualUNet(nn.Module):
             if style_out is None:
                 style_out = style
             if self.training and style["mu_post"] is not None:
-                z = self.style_cvae.reparameterize(
-                    style["mu_post"], style["logvar_post"]
-                ).unsqueeze(1)
+                if torch.rand(1).item() < 0.5:
+                    z = self.style_cvae.reparameterize(
+                        style["mu_post"], style["logvar_post"]
+                    ).unsqueeze(1)
+                else:
+                    z = self.style_cvae.reparameterize(
+                        style["mu_prior"], style["logvar_prior"]
+                    ).unsqueeze(1)
             else:
                 k = max(1, int(num_samples))
                 if k <= 1:

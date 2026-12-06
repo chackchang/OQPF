@@ -29,7 +29,7 @@ point_ckpt: checkpoints/pointmae_pretrain.pth
 point_pretrained: true
 group_size: 64
 num_group: 2048
-finetune_point_blocks: 4
+finetune_point_blocks: 6
 finetune_point_stem: true
 
 # global style CVAE ----------------------------------------------------------
@@ -40,10 +40,11 @@ num_samples: 4
 
 # optimisation ---------------------------------------------------------------
 epochs: 30
-lr: 3.0e-4
-point_lr: 1.0e-5
+lr: 1.0e-4
+point_lr: 3.0e-5
 weight_decay: 0.01
 grad_clip: 1.0
+warmup_epochs: 5
 
 # loss -----------------------------------------------------------------------
 w_seg: 2.0

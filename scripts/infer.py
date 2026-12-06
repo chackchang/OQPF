@@ -59,7 +59,7 @@ def build_parser() -> argparse.ArgumentParser:
                         "head to confirm image defects")
     p.add_argument("--min-defect-area", default=50, type=int,
                    help="remove defect components smaller than this area")
-    p.add_argument("--num-samples", default=1, type=int,
+    p.add_argument("--num-samples", default=4, type=int,
                    help="prior style samples per ROI (MC uncertainty)")
     p.add_argument("--out-yolo-vis", default="", type=str,
                    help="optional output path: draw YOLO-style boxes with "

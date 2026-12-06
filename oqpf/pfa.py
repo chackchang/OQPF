@@ -55,8 +55,8 @@ class PatchFeatureExtractor(torch.nn.Module):
         num_group: int = 1024,
         point_ckpt_path: str = "checkpoints/pointmae_pretrain.pth",
         point_pretrained: bool = True,
-        finetune_point_blocks: int = 2,
-        finetune_point_stem: bool = False,
+        finetune_point_blocks: int = 6,
+        finetune_point_stem: bool = True,
     ):
         super().__init__()
         self.device = device

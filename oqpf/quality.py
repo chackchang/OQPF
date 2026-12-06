@@ -36,7 +36,7 @@ from typing import Iterable
 
 import torch
 
-DEFAULT_QUALITY_WEIGHTS = (-1.0, 1.0, 1.0)
+DEFAULT_QUALITY_WEIGHTS = (-1.0, 1.0, 0.1)
 
 
 def organized_pc_patch_points(

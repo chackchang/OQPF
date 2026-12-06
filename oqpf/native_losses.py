@@ -23,8 +23,8 @@ def _weighted_class_mean(loss: torch.Tensor, weights: torch.Tensor | None):
     return (loss * w).sum() / w.sum().clamp_min(1e-6)
 
 
-TVERSKY_ALPHA = 0.3
-TVERSKY_BETA = 0.7
+TVERSKY_ALPHA = 0.2
+TVERSKY_BETA = 0.8
 
 
 def _tversky_tokens(
@@ -106,6 +106,7 @@ class PureDualUNetLoss(nn.Module):
         pt_rare_classes: list[int] | None = None,
         img_class_weights: list[float] | None = None,
         pt_class_weights: list[float] | None = None,
+        num_classes: int = 5,
     ):
         super().__init__()
         self.w_seg = float(w_seg)
@@ -115,8 +116,13 @@ class PureDualUNetLoss(nn.Module):
         self.pt_rare_classes = list(
             pt_rare_classes if pt_rare_classes is not None else [2]
         )
-        self.img_class_weights = img_class_weights
-        self.pt_class_weights = pt_class_weights
+        default_weights = [0.5] + [2.0] * max(int(num_classes) - 1, 0)
+        self.img_class_weights = (
+            default_weights if img_class_weights is None else img_class_weights
+        )
+        self.pt_class_weights = (
+            default_weights if pt_class_weights is None else pt_class_weights
+        )
 
     def _balanced_point_mask(
         self, target: torch.Tensor, mask: torch.Tensor

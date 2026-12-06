@@ -117,9 +117,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="randomly initialise the point backbone (train from scratch)")
     p.add_argument("--group-size", default=128, type=int)
     p.add_argument("--num-group", default=1024, type=int)
-    p.add_argument("--finetune-point-blocks", default=2, type=int,
+    p.add_argument("--finetune-point-blocks", default=6, type=int,
                    help="last N point-transformer blocks are trainable; 0 = frozen")
-    p.add_argument("--finetune-point-stem", action="store_true",
+    p.add_argument("--finetune-point-stem", action=argparse.BooleanOptionalAction, default=True,
                    help="also train the mini-PointNet encoder and positional embedding")
     # fusion
     p.add_argument("--style-dim", default=32, type=int,
@@ -128,12 +128,14 @@ def build_parser() -> argparse.ArgumentParser:
                    help="weight for posterior-to-prior style KL")
     p.add_argument("--style-kl-warmup", default=5, type=int,
                    help="linear warmup epochs for the style KL term")
-    p.add_argument("--num-samples", default=1, type=int,
+    p.add_argument("--num-samples", default=4, type=int,
                    help="prior style samples per RoI during validation")
     # optimisation
     p.add_argument("--epochs", default=100, type=int)
-    p.add_argument("--lr", default=3e-4, type=float)
-    p.add_argument("--point-lr", default=1e-5, type=float)
+    p.add_argument("--lr", default=1e-4, type=float)
+    p.add_argument("--point-lr", default=3e-5, type=float)
+    p.add_argument("--warmup-epochs", default=5, type=int,
+                   help="linear LR warmup epochs")
     p.add_argument("--weight-decay", default=0.01, type=float)
     p.add_argument("--grad-clip", default=1.0, type=float)
     # loss weights
@@ -725,9 +727,24 @@ def main_native(args) -> None:
         args, device, meta
     )
     optimizer = build_optimizer(extractor, adapter, fusion, args)
-    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
-        optimizer, T_max=max(1, int(args.epochs)), eta_min=1e-6
-    )
+    warmup_epochs = int(getattr(args, "warmup_epochs", 0))
+    if warmup_epochs > 0:
+        warmup = torch.optim.lr_scheduler.LinearLR(
+            optimizer, start_factor=0.1, total_iters=warmup_epochs
+        )
+        cosine = torch.optim.lr_scheduler.CosineAnnealingLR(
+            optimizer,
+            T_max=max(1, int(args.epochs) - warmup_epochs),
+            eta_min=1e-6,
+        )
+        scheduler = torch.optim.lr_scheduler.SequentialLR(
+            optimizer, schedulers=[warmup, cosine],
+            milestones=[warmup_epochs],
+        )
+    else:
+        scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
+            optimizer, T_max=max(1, int(args.epochs)), eta_min=1e-6
+        )
 
     start_epoch = 0
     best_fg = -1.0
@@ -760,6 +777,7 @@ def main_native(args) -> None:
             device, args, epoch,
         )
         train_metrics["lr"] = float(optimizer.param_groups[0]["lr"])
+        train_metrics["point_lr"] = float(optimizer.param_groups[-1]["lr"])
         with torch.no_grad():
             floors = torch.sigmoid(fusion.gate_floors).cpu().tolist()
         for i, floor in enumerate(floors):
