@@ -115,7 +115,7 @@ class PureDualUNetLoss(nn.Module):
         self.pt_rare_classes = list(
             pt_rare_classes if pt_rare_classes is not None else [2]
         )
-        default_weights = ([0.5, 1.5, 3.5, 3.0, 3.0] + [3.0] * max(int(num_classes) - 5, 0))
+        default_weights = ([0.5, 1.5, 3.5, 8.0, 3.5] + [3.0] * max(int(num_classes) - 5, 0))
         self.img_class_weights = (
             default_weights if img_class_weights is None else img_class_weights
         )

@@ -79,6 +79,7 @@ class NativePatchDataset(Dataset):
         roi_class: int = 1,
         point_include_background: bool = False,
         augment: bool = False,
+        rare_oversample: dict[int, int] | None = None,
     ):
         self.root = Path(root)
         self.point_include_background = bool(point_include_background)
@@ -114,6 +115,9 @@ class NativePatchDataset(Dataset):
         if not self.items:
             raise FileNotFoundError(f"no ROI items under {self.split_dir}")
 
+        if rare_oversample:
+            self._apply_rare_oversample(rare_oversample)
+
         self.mean = np.asarray([0.485, 0.456, 0.406], dtype=np.float32)
         self.std = np.asarray([0.229, 0.224, 0.225], dtype=np.float32)
 
@@ -127,6 +131,63 @@ class NativePatchDataset(Dataset):
         rgb = Image.open(_find(directory, "rgb", IMG_EXTS))
         return {"width": rgb.width, "height": rgb.height,
                 "patch_size": self.patch_size}
+
+    def _roi_classes(self, directory: Path, roi_id: int | None) -> set[int]:
+        """Class ids present in the ground-truth crop of one training item."""
+        meta = self._read_meta(directory)
+        h, w = int(meta["height"]), int(meta["width"])
+        p = int(meta.get("patch_size", self.patch_size))
+        coords = None
+        rois_path = directory / "rois.npz"
+        roi_path = directory / "roi.npz"
+        if rois_path.is_file():
+            rois = _cached_rois(str(rois_path))
+            coords = np.asarray(
+                rois["coords"], dtype=np.int64
+            ).reshape(-1, 2)
+            if roi_id is not None:
+                token_roi = np.asarray(
+                    rois["token_roi"], dtype=np.int64
+                ).reshape(-1)
+                coords = coords[token_roi == int(roi_id)]
+        elif roi_path.is_file():
+            roi = _cached_rois(str(roi_path))
+            coords = np.asarray(roi["coords"], dtype=np.int64).reshape(-1, 2)
+        if coords is None or len(coords) == 0:
+            y0, x0, y1, x1 = 0, 0, h // p, w // p
+        else:
+            y0, x0 = coords.min(0)
+            y1, x1 = coords.max(0) + 1
+
+        rgb_path = _find(directory, "rgb", IMG_EXTS)
+        label_path = _find(directory, "label", LABEL_EXTS)
+        if label_path is None:
+            label_path = _find(directory, "img_label", LABEL_EXTS)
+        if rgb_path is None or label_path is None:
+            return set()
+        _, unified = _cached_rgb_label(str(rgb_path), str(label_path))
+        if unified is None:
+            return set()
+        crop = unified[int(y0) * p:int(y1) * p, int(x0) * p:int(x1) * p]
+        return {int(v) for v in np.unique(crop)}
+
+    def _apply_rare_oversample(self, mult_by_class: dict[int, int]) -> None:
+        expanded: list[tuple[Path, int | None]] = []
+        repeats: dict[int, int] = {}
+        for sample, roi_id in self.items:
+            classes = self._roi_classes(sample, roi_id)
+            reps = 1
+            for cls, mult in mult_by_class.items():
+                if int(cls) in classes:
+                    reps = max(reps, int(mult))
+            expanded.extend([(sample, roi_id)] * reps)
+            repeats[reps] = repeats.get(reps, 0) + 1
+        self.items = expanded
+        summary = ", ".join(f"x{k}:{v}" for k, v in sorted(repeats.items()))
+        print(
+            f"[data] rare oversample {mult_by_class}: "
+            f"{len(expanded)} items ({summary})"
+        )
 
     def _load_tokens(
         self, directory: Path, meta: dict, idx: int, roi_id: int | None
@@ -499,6 +560,7 @@ def build_native_dataset(
     roi_class: int = 1,
     point_include_background: bool = False,
     augment: bool = False,
+    rare_oversample: dict[int, int] | None = None,
 ) -> NativePatchDataset:
     return NativePatchDataset(
         root=root,
@@ -513,4 +575,5 @@ def build_native_dataset(
         roi_class=roi_class,
         point_include_background=point_include_background,
         augment=augment,
+        rare_oversample=rare_oversample,
     )

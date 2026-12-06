@@ -48,7 +48,7 @@ classes:
     priority: 0
   - name: 焊道
     id: 1
-    color: [0, 255, 0]
+    color: [110, 230, 140]
     priority: 1
   - name: 凹陷
     id: 2

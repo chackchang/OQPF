@@ -53,6 +53,7 @@ class _ConvBlock(nn.Module):
             nn.Conv2d(in_ch, out_ch, 3, padding=1),
             nn.GroupNorm(_num_groups(out_ch), out_ch),
             nn.GELU(),
+            nn.Dropout2d(p=0.1),
             nn.Conv2d(out_ch, out_ch, 3, padding=1),
             nn.GroupNorm(_num_groups(out_ch), out_ch),
             nn.GELU(),
@@ -411,7 +412,10 @@ class PureDualUNet(nn.Module):
         point_feat=None, point_xyz=None, point_geom=None, point_uv=None,
         point_token=None, point_valid=None,
         return_token_features: bool = False,
+        modality: str = "full",
     ):
+        if modality not in ("full", "image_only", "point_only"):
+            raise ValueError(f"unknown modality ablation: {modality}")
         b, n, _ = rgb_tokens.shape
         token_mask = token_mask.bool()
         if r_p is None:
@@ -518,6 +522,16 @@ class PureDualUNet(nn.Module):
             w2 = self.quality_gate(qmap2.unsqueeze(0), 1)[0]
             w4 = self.quality_gate(qmap4.unsqueeze(0), 2)[0]
             w8 = self.quality_gate(qmap8.unsqueeze(0), 3)[0]
+            if modality == "image_only":
+                w1 = torch.zeros_like(w1)
+                w2 = torch.zeros_like(w2)
+                w4 = torch.zeros_like(w4)
+                w8 = torch.zeros_like(w8)
+            elif modality == "point_only":
+                e1 = torch.zeros_like(e1)
+                e2 = torch.zeros_like(e2)
+                e4 = torch.zeros_like(e4)
+                e8 = torch.zeros_like(e8)
             f1 = self.fuse_convs[0](
                 torch.cat([e1, w1 * q1], dim=0).unsqueeze(0)
             )[0]

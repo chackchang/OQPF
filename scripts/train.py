@@ -90,6 +90,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--augment", action=argparse.BooleanOptionalAction,
                    default=True,
                    help="synchronized 2D/3D geometry + RGB photometric augment")
+    p.add_argument("--oversample-class3", default=5, type=int,
+                   help="repeat train RoIs containing class 3 N times (1=off)")
+    p.add_argument("--oversample-class4", default=2, type=int,
+                   help="repeat train RoIs containing class 4 N times (1=off)")
     p.add_argument("--train-split", default="train", type=str)
     p.add_argument("--val-split", default="val", type=str,
                    help="set to an empty string to skip validation")
@@ -131,12 +135,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--num-samples", default=4, type=int,
                    help="prior style samples per RoI during validation")
     # optimisation
-    p.add_argument("--epochs", default=100, type=int)
-    p.add_argument("--lr", default=1e-4, type=float)
-    p.add_argument("--point-lr", default=3e-5, type=float)
+    p.add_argument("--epochs", default=80, type=int)
+    p.add_argument("--lr", default=2e-4, type=float)
+    p.add_argument("--point-lr", default=5e-5, type=float)
     p.add_argument("--warmup-epochs", default=5, type=int,
                    help="linear LR warmup epochs")
-    p.add_argument("--weight-decay", default=0.01, type=float)
+    p.add_argument("--weight-decay", default=0.03, type=float)
     p.add_argument("--grad-clip", default=1.0, type=float)
     # loss weights
     p.add_argument("--w-seg", default=2.0, type=float)
@@ -152,7 +156,9 @@ def build_parser() -> argparse.ArgumentParser:
     # runtime
     p.add_argument("--device", default="cuda", type=str)
     p.add_argument("--seed", default=0, type=int)
-    p.add_argument("--out-dir", default="checkpoints/oqpf", type=str)
+    p.add_argument("--out-dir",
+                   default="checkpoints/oqpf_putr_dual_generalize_fintun",
+                   type=str)
     p.add_argument("--log-every", default=10, type=int)
     p.add_argument("--limit-batches", default=0, type=int,
                    help="stop each epoch after N batches (debug)")
@@ -194,21 +200,40 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def build_optimizer(extractor, adapter, fusion, args: argparse.Namespace):
-    fusion_params = [p for p in fusion.parameters() if p.requires_grad]
-    groups = [{"params": fusion_params, "lr": args.lr}]
+    gate_params = [
+        p for name, p in fusion.named_parameters()
+        if p.requires_grad
+        and (name == "gate_floors" or name.startswith("quality_convs."))
+    ]
+    gate_ids = {id(p) for p in gate_params}
+    fusion_params = [
+        p for p in fusion.parameters()
+        if p.requires_grad and id(p) not in gate_ids
+    ]
+    groups = [{"params": fusion_params, "lr": args.lr, "name": "fusion"}]
+    if gate_params:
+        groups.append({
+            "params": gate_params,
+            "lr": 2.0 * args.lr,
+            "name": "quality_gate",
+        })
 
     adapter_params = [
         p for name, p in adapter.named_parameters()
         if not name.startswith("features.") and p.requires_grad
     ]
     if adapter_params:
-        groups.append({"params": adapter_params, "lr": args.lr})
+        groups.append({
+            "params": adapter_params, "lr": args.lr, "name": "adapter",
+        })
 
     point_params = [
         p for p in extractor.backbone.xyz_backbone.parameters() if p.requires_grad
     ]
     if point_params:
-        groups.append({"params": point_params, "lr": args.point_lr})
+        groups.append({
+            "params": point_params, "lr": args.point_lr, "name": "point",
+        })
 
     return torch.optim.AdamW(groups, weight_decay=args.weight_decay)
 
@@ -330,6 +355,11 @@ def build_native_loaders(args):
 
     from dataset.native_dataset import build_native_dataset, collate_native
 
+    rare_oversample = {}
+    if int(getattr(args, "oversample_class3", 1)) > 1:
+        rare_oversample[3] = int(args.oversample_class3)
+    if int(getattr(args, "oversample_class4", 1)) > 1:
+        rare_oversample[4] = int(args.oversample_class4)
     train_set = build_native_dataset(
         args.data_root,
         args.train_split,
@@ -343,6 +373,7 @@ def build_native_loaders(args):
         roi_class=args.roi_class,
         point_include_background=args.point_include_background,
         augment=bool(args.augment),
+        rare_oversample=rare_oversample,
     )
     train_loader = DataLoader(
         train_set,
@@ -778,15 +809,28 @@ def main_native(args) -> None:
             train_loader, extractor, adapter, fusion, criterion, optimizer,
             device, args, epoch,
         )
-        train_metrics["lr"] = float(optimizer.param_groups[0]["lr"])
-        train_metrics["point_lr"] = float(optimizer.param_groups[-1]["lr"])
+        train_metrics["lr"] = next(
+            float(g["lr"]) for g in optimizer.param_groups
+            if g.get("name") == "fusion"
+        )
+        train_metrics["gate_lr"] = next(
+            (float(g["lr"]) for g in optimizer.param_groups
+             if g.get("name") == "quality_gate"), float("nan")
+        )
+        train_metrics["point_lr"] = next(
+            (float(g["lr"]) for g in optimizer.param_groups
+             if g.get("name") == "point"), float("nan")
+        )
         with torch.no_grad():
             floors = torch.sigmoid(fusion.gate_floors).cpu().tolist()
         for i, floor in enumerate(floors):
             train_metrics[f"gate_floor_{i}"] = float(floor)
-        print(f"[epoch {epoch:03d}] train " + json.dumps(
-            {k: round(v, 4) for k, v in train_metrics.items()}
-        ))
+        train_log = {
+            k: (round(v, 6) if k in ("lr", "gate_lr", "point_lr")
+                else round(v, 4))
+            for k, v in train_metrics.items()
+        }
+        print(f"[epoch {epoch:03d}] train " + json.dumps(train_log))
         if val_loader is not None:
             val_metrics = evaluate_native(
                 val_loader, extractor, adapter, fusion, criterion, device, args
