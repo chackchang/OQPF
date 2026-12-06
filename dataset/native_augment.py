@@ -120,13 +120,13 @@ def photometric_jitter(
 ) -> np.ndarray:
     """Brightness/contrast/saturation + gamma + optional grayscale."""
     x = np.asarray(rgb, dtype=np.float32)
-    if rng.random() < 0.25:
+    if rng.random() < 0.30:
         gray = x @ np.asarray([0.299, 0.587, 0.114], dtype=np.float32)
         x = np.repeat(gray[..., None], 3, axis=2)
 
-    x *= rng.uniform(0.75, 1.25)
+    x *= rng.uniform(0.6, 1.4)
     mean = x.mean(axis=(0, 1), keepdims=True)
-    x = (x - mean) * rng.uniform(0.75, 1.25) + mean
+    x = (x - mean) * rng.uniform(0.6, 1.4) + mean
     gray = x @ np.asarray([0.299, 0.587, 0.114], dtype=np.float32)
     sat = rng.uniform(0.75, 1.25)
     x = gray[..., None] + (x - gray[..., None]) * sat

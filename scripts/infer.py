@@ -42,7 +42,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--morph-kernel", default=9, type=int,
                    help="ellipse kernel for defect post-processing; 0 disables")
     p.add_argument("--morph-iterations", default=1, type=int)
-    p.add_argument("--morph-classes", nargs="+", type=int, default=[2],
+    p.add_argument("--morph-classes", nargs="+", type=int, default=[1, 2],
                    help="class ids to morphology-close after stitching")
     p.add_argument("--suppress-border-defect-px", default=0, type=int,
                    help="reassign defect classes (id>=2) within N px of "
@@ -50,14 +50,14 @@ def build_parser() -> argparse.ArgumentParser:
                         "band is the outer N px of the bead/bank-foot "
                         "transition. 0 disables (default); 28 px was "
                         "validated on 3120x4096 captures.")
-    p.add_argument("--defect-conf-thresh", default=0.45, type=float,
+    p.add_argument("--defect-conf-thresh", default=0.35, type=float,
                    help="minimum softmax confidence for class>=2 defects; "
                         "low-confidence defects fall back to background/bead")
     p.add_argument("--require-pt-confirm",
-                   action=argparse.BooleanOptionalAction, default=True,
+                   action=argparse.BooleanOptionalAction, default=False,
                    help="on high-quality point regions, require the point "
                         "head to confirm image defects")
-    p.add_argument("--min-defect-area", default=50, type=int,
+    p.add_argument("--min-defect-area", default=150, type=int,
                    help="remove defect components smaller than this area")
     p.add_argument("--num-samples", default=4, type=int,
                    help="prior style samples per ROI (MC uncertainty)")
@@ -91,7 +91,10 @@ def postprocess_defects(canvas: np.ndarray, class_ids, kernel_size: int,
             closed = cv2.morphologyEx(
                 mask, cv2.MORPH_CLOSE, kernel, iterations=int(iterations)
             )
-            out[closed > 0] = int(cid)
+            if int(cid) == 1:
+                out[(closed > 0) & (out == 0)] = 1
+            else:
+                out[closed > 0] = int(cid)
 
     px = int(suppress_border_px)
     if px > 0:
@@ -368,7 +371,7 @@ def _run_native_roi(
     coords, img_valid, pt_valid, point_token, xyz, uv, labels,
     rgb, meta, model_args, device, adapter, fusion, p,
     defect_conf_thresh: float = 0.75,
-    require_pt_confirm: bool = True,
+    require_pt_confirm: bool = False,
     num_samples: int = 1,
 ):
     from dataset.native_roi import points_to_tokens
@@ -574,7 +577,7 @@ def _native_infer(
                 getattr(cli, "defect_conf_thresh", 0.75)
             ),
             require_pt_confirm=bool(
-                getattr(cli, "require_pt_confirm", True)
+                getattr(cli, "require_pt_confirm", False)
             ),
             num_samples=int(getattr(cli, "num_samples", 1)),
         )
@@ -655,6 +658,7 @@ def main() -> None:
     )
     train_mod.load_checkpoint(cli.checkpoint, extractor, fusion, adapter)
     extractor.eval()
+    adapter.eval()
     fusion.eval()
     _native_infer(
         cli, model_args, device, cfg, extractor, adapter, fusion,

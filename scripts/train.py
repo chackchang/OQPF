@@ -513,6 +513,7 @@ def train_native_epoch(
     loader, extractor, adapter, fusion, criterion, optimizer, device, args, epoch
 ):
     extractor.train()
+    adapter.train()
     fusion.train()
     running = defaultdict(float)
     steps = 0
@@ -571,6 +572,7 @@ def evaluate_native(
     loader, extractor, adapter, fusion, criterion, device, args
 ):
     extractor.eval()
+    adapter.eval()
     fusion.eval()
     n_cls = args.num_classes
 

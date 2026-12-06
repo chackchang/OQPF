@@ -53,8 +53,8 @@ pt_balance_ratio: 0.0    # disabled: keep hard boundary points
 pt_rare_classes: [2, 3, 4]
 
 # class imbalance (class ids: 0 bg, 1 bead, 2 depression, 3 spatter, 4 lack-of-fusion)
-img_class_weights: [1.0, 1.2, 4.5, 4.5, 4.5]
-pt_class_weights:  [1.0, 1.2, 4.5, 4.5, 4.5]
+img_class_weights: [0.5, 1.5, 3.5, 3.0, 3.0]
+pt_class_weights:  [0.5, 1.5, 3.5, 3.0, 3.0]
 
 # runtime --------------------------------------------------------------------
 device: cuda

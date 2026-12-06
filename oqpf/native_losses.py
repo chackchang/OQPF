@@ -23,8 +23,10 @@ def _weighted_class_mean(loss: torch.Tensor, weights: torch.Tensor | None):
     return (loss * w).sum() / w.sum().clamp_min(1e-6)
 
 
-TVERSKY_ALPHA = 0.2
-TVERSKY_BETA = 0.8
+def _tversky_params(logits: torch.Tensor, num_classes: int):
+    alpha = logits.new_tensor([0.5] + [0.35] * (num_classes - 1))
+    beta = logits.new_tensor([0.5] + [0.65] * (num_classes - 1))
+    return alpha, beta
 
 
 def _tversky_tokens(
@@ -38,9 +40,8 @@ def _tversky_tokens(
     tp = (probs * onehot).sum(dims)
     fp = (probs * (1.0 - onehot)).sum(dims)
     fn = ((1.0 - probs) * onehot).sum(dims)
-    index = (tp + 1.0) / (
-        tp + TVERSKY_ALPHA * fp + TVERSKY_BETA * fn + 1.0
-    )
+    alpha, beta = _tversky_params(logits, num_classes)
+    index = (tp + 1.0) / (tp + alpha * fp + beta * fn + 1.0)
     return _weighted_class_mean(1.0 - index, weights)
 
 
@@ -54,9 +55,8 @@ def _tversky_points(
     tp = (p * t).sum(0)
     fp = (p * (1.0 - t)).sum(0)
     fn = ((1.0 - p) * t).sum(0)
-    index = (tp + 1.0) / (
-        tp + TVERSKY_ALPHA * fp + TVERSKY_BETA * fn + 1.0
-    )
+    alpha, beta = _tversky_params(logits, num_classes)
+    index = (tp + 1.0) / (tp + alpha * fp + beta * fn + 1.0)
     return _weighted_class_mean(1.0 - index, weights)
 
 
@@ -75,9 +75,8 @@ def _tversky_dense(
         tp = (p * t).sum(1)
         fp = (p * (1.0 - t)).sum(1)
         fn = ((1.0 - p) * t).sum(1)
-        index = (tp + 1.0) / (
-            tp + TVERSKY_ALPHA * fp + TVERSKY_BETA * fn + 1.0
-        )
+        alpha, beta = _tversky_params(logits, num_classes)
+        index = (tp + 1.0) / (tp + alpha * fp + beta * fn + 1.0)
         losses.append(_weighted_class_mean(1.0 - index, weights))
     if not losses:
         return logits.sum() * 0.0
@@ -116,7 +115,7 @@ class PureDualUNetLoss(nn.Module):
         self.pt_rare_classes = list(
             pt_rare_classes if pt_rare_classes is not None else [2]
         )
-        default_weights = [0.5] + [2.0] * max(int(num_classes) - 1, 0)
+        default_weights = ([0.5, 1.5, 3.5, 3.0, 3.0] + [3.0] * max(int(num_classes) - 5, 0))
         self.img_class_weights = (
             default_weights if img_class_weights is None else img_class_weights
         )

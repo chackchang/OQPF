@@ -109,13 +109,17 @@ class PureDualUNetTest(unittest.TestCase):
         self.assertTrue(bool(balanced[target == 2].all()))
         self.assertEqual(int(balanced.sum()), 4)
 
-    def test_quality_gate_has_learned_floor(self):
+    def test_quality_gate_shallow_mask_and_deep_floor(self):
         qmap = torch.zeros(1, 4, 8, 8)
-        gate = self.model.quality_gate(qmap, 0)
-        floor = torch.sigmoid(self.model.gate_floors[0]).detach()
-        self.assertTrue(bool((gate >= floor).all()))
-        self.assertGreater(float(gate.detach().max()), 0.0)
-        self.assertLessEqual(float(gate.detach().max()), 1.0)
+        shallow = self.model.quality_gate(qmap, 0)
+        self.assertEqual(float(shallow.detach().abs().max()), 0.0)
+        deep = self.model.quality_gate(qmap, 2)
+        floor = torch.sigmoid(self.model.gate_floors[2]).detach()
+        self.assertTrue(bool((deep >= floor).all()))
+        qmap[:, 3] = 1.0
+        self.assertGreater(
+            float(self.model.quality_gate(qmap, 0).detach().max()), 0.0
+        )
 
     def test_mc_inference(self):
         self.model.eval()

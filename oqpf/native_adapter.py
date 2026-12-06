@@ -201,6 +201,11 @@ class NativeAdapter(nn.Module):
             uv = point_uv[i].to(device, dtype=torch.float64).reshape(-1, 2)
             npts = xyz_raw.shape[0]
             xyz = self._normalize_points(xyz_raw)
+            if self.training:
+                scale_jitter = xyz.new_empty(3)
+                scale_jitter[:2].uniform_(0.75, 1.35)
+                scale_jitter[2].uniform_(0.60, 1.50)
+                xyz = xyz * scale_jitter + torch.randn_like(xyz) * 0.005
             geom = point_geometry(xyz)                    # [P,10]
             point_geom_list.append(geom.unsqueeze(0))     # [1,P,10]
 

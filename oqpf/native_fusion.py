@@ -343,11 +343,14 @@ class PureDualUNet(nn.Module):
         )
 
     def quality_gate(self, qmap: torch.Tensor, level: int = 0) -> torch.Tensor:
-        """Adaptive gate with a learned lower bound; no hard point mask."""
+        """Adaptive gate; hard point mask only at shallow scales."""
         floor = torch.sigmoid(self.gate_floors[level])
-        return floor + (1.0 - floor) * torch.sigmoid(
+        gate = floor + (1.0 - floor) * torch.sigmoid(
             self.quality_convs[level](qmap)
         )
+        if level < 2:
+            gate = gate * qmap[:, 3:4]
+        return gate
 
     def _rgb_canvas(self, patches, coords, y0, x0, y1, x1):
         p = self.patch_size
