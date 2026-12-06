@@ -250,6 +250,16 @@ def miou_f1(
     return float(iou[present].mean()), float(f1[present].mean())
 
 
+def per_class_iou_recall(cm: torch.Tensor):
+    cm = cm.double()
+    tp = cm.diag()
+    fp = cm.sum(0) - tp
+    fn = cm.sum(1) - tp
+    iou = tp / (tp + fp + fn).clamp_min(1.0)
+    recall = tp / (tp + fn).clamp_min(1.0)
+    return iou, recall, cm.sum(1)
+
+
 def save_checkpoint(
     path: Path, extractor, adapter, fusion, optimizer, epoch, best_fg, args
 ):
@@ -658,7 +668,19 @@ def evaluate_native(
     roi_p = float(np.mean(roi_pt)) if roi_pt else 0.0
     fg_miou = 0.5 * (frame_i_fg + frame_p_fg)
 
+    img_iou, img_rec, img_sup = per_class_iou_recall(cm_img_frame)
+    pt_iou, pt_rec, pt_sup = per_class_iou_recall(cm_pt_frame)
+    per_class = {}
+    for c in range(n_cls):
+        per_class[f"img_c{c}_iou"] = float(img_iou[c])
+        per_class[f"img_c{c}_recall"] = float(img_rec[c])
+        per_class[f"pt_c{c}_iou"] = float(pt_iou[c])
+        per_class[f"pt_c{c}_recall"] = float(pt_rec[c])
+        per_class[f"img_c{c}_support"] = float(img_sup[c])
+        per_class[f"pt_c{c}_support"] = float(pt_sup[c])
+
     avg = {k: v / max(steps, 1) for k, v in running.items()}
+    avg.update(per_class)
     avg.update({
         # ROI-level (average over bead instances / valid points)
         "roi_img_miou": roi_i,
@@ -737,6 +759,10 @@ def main_native(args) -> None:
             device, args, epoch,
         )
         train_metrics["lr"] = float(optimizer.param_groups[0]["lr"])
+        with torch.no_grad():
+            floors = torch.sigmoid(fusion.gate_floors).cpu().tolist()
+        for i, floor in enumerate(floors):
+            train_metrics[f"gate_floor_{i}"] = float(floor)
         print(f"[epoch {epoch:03d}] train " + json.dumps(
             {k: round(v, 4) for k, v in train_metrics.items()}
         ))
