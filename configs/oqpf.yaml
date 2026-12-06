@@ -2,7 +2,7 @@
 # Every key maps to a scripts/train.py argument; CLI flags override these values.
 
 # data -----------------------------------------------------------------------
-data_root: datasets/waam_official
+data_root: datasets/waam_r8
 train_split: train
 val_split: val            # empty string disables validation
 patch_size: 8
