@@ -61,6 +61,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="remove defect components smaller than this area")
     p.add_argument("--num-samples", default=4, type=int,
                    help="prior style samples per ROI (MC uncertainty)")
+    p.add_argument("--seed", default=-1, type=int,
+                   help="random seed for style sampling; negative disables")
     p.add_argument("--out-yolo-vis", default="", type=str,
                    help="optional output path: draw YOLO-style boxes with "
                         "mean softmax confidence and point weight for every "
@@ -436,11 +438,28 @@ def _run_native_roi(
         point_uv=patches_out["point_uv"],
         point_token=patches_out["point_token"],
         point_valid=patches_out["point_valid"],
+        return_gate_maps=True,
     )
     logits = out["img_logits"][0]
     probs = torch.softmax(logits, dim=0)
     conf_map = probs.max(dim=0).values.cpu().numpy().astype(np.float32)
+    box = out["roi_boxes"][0].cpu().numpy().astype(np.int64)
+
+    # Real point-modality gate: full-resolution w1 from PureDualUNet.
     w_p = np.zeros(len(coords), dtype=np.float32)
+    gates = out.get("roi_gates")
+    if gates:
+        gate = gates[0]
+        if gate.dim() == 3:
+            gate = gate[0]
+        gate = gate.detach().cpu().numpy().astype(np.float32)
+        y0, x0, bh, bw = [int(v) for v in box]
+        for k, (gy, gx) in enumerate(np.asarray(coords, dtype=np.int64)):
+            ly, lx = int(gy) - y0, int(gx) - x0
+            if 0 <= ly < bh and 0 <= lx < bw:
+                patch_gate = gate[ly * p:(ly + 1) * p, lx * p:(lx + 1) * p]
+                if patch_gate.size:
+                    w_p[k] = float(patch_gate.mean())
 
     pred_t = logits.argmax(0)
     conf = probs.gather(0, pred_t.unsqueeze(0)).squeeze(0).cpu().numpy()
@@ -451,8 +470,6 @@ def _run_native_roi(
     pred = pred_t.cpu().numpy().astype(np.uint8)
     low_conf = (pred >= 2) & (conf < float(defect_conf_thresh))
     pred[low_conf] = normal_pred[low_conf]
-
-    box = out["roi_boxes"][0].cpu().numpy().astype(np.int64)
 
     if require_pt_confirm:
         token_good = (
@@ -629,6 +646,10 @@ def main() -> None:
         print("[warn] CUDA unavailable, falling back to CPU")
         cli.device = "cpu"
     device = torch.device(cli.device)
+    if int(cli.seed) >= 0:
+        torch.manual_seed(int(cli.seed))
+        if torch.cuda.is_available():
+            torch.cuda.manual_seed_all(int(cli.seed))
 
     cfg = load_classes(cli.classes)
     ckpt = torch.load(cli.checkpoint, map_location="cpu")

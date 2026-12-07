@@ -1,0 +1,220 @@
+{
+  "note": "seed=0 for both runs; only defect_conf_thresh differs",
+  "thresholds": {
+    "thr000": 0.0,
+    "thr045": 0.45
+  },
+  "frames": {
+    "thr000": {
+      "pixel": {
+        "per_class": [
+          {
+            "class": 0,
+            "name": "背景",
+            "support": 11857806,
+            "predicted": 11833592,
+            "precision": 0.9988613770020126,
+            "recall": 0.9968216717325279,
+            "dice": 0.9978404820179881,
+            "iou": 0.995690270973307
+          },
+          {
+            "class": 1,
+            "name": "焊道",
+            "support": 921714,
+            "predicted": 887010,
+            "precision": 0.9589531121407876,
+            "recall": 0.9228470002625543,
+            "dice": 0.9405536720914854,
+            "iou": 0.8877785002551865
+          },
+          {
+            "class": 2,
+            "name": "凹陷",
+            "support": 0,
+            "predicted": 54252,
+            "precision": 0.0,
+            "recall": 0.0,
+            "dice": 0.0,
+            "iou": 0.0
+          },
+          {
+            "class": 3,
+            "name": "飞溅",
+            "support": 0,
+            "predicted": 1036,
+            "precision": 0.0,
+            "recall": 0.0,
+            "dice": 0.0,
+            "iou": 0.0
+          },
+          {
+            "class": 4,
+            "name": "未熔合",
+            "support": 0,
+            "predicted": 3630,
+            "precision": 0.0,
+            "recall": 0.0,
+            "dice": 0.0,
+            "iou": 0.0
+          }
+        ],
+        "macro_fg": {
+          "n_present": 1,
+          "classes": [
+            1
+          ],
+          "precision": 0.9589531121407876,
+          "recall": 0.9228470002625543,
+          "dice": 0.9405536720914854,
+          "iou": 0.8877785002551865
+        }
+      },
+      "instance_class2": {
+        "gt_instances": 0,
+        "pred_instances": 59,
+        "matched_gt": 0,
+        "matched_pred": 0,
+        "detection_recall": null,
+        "detection_precision": 0.0,
+        "fp_instances": 59,
+        "mean_matched_iou": null
+      },
+      "class_pixels": {
+        "0": 11833592,
+        "1": 887010,
+        "2": 54252,
+        "3": 1036,
+        "4": 3630
+      },
+      "class2_components": 59,
+      "class2_components_ge64": 45,
+      "class3_components": 38,
+      "class4_components": 44
+    },
+    "thr045": {
+      "pixel": {
+        "per_class": [
+          {
+            "class": 0,
+            "name": "背景",
+            "support": 11857806,
+            "predicted": 11833597,
+            "precision": 0.9988616309985882,
+            "recall": 0.9968223463935909,
+            "dice": 0.9978409467771917,
+            "iou": 0.9956911964904871
+          },
+          {
+            "class": 1,
+            "name": "焊道",
+            "support": 921714,
+            "predicted": 887124,
+            "precision": 0.958923442495074,
+            "recall": 0.9229370498874923,
+            "dice": 0.9405861663675796,
+            "iou": 0.8878364020815026
+          },
+          {
+            "class": 2,
+            "name": "凹陷",
+            "support": 0,
+            "predicted": 54228,
+            "precision": 0.0,
+            "recall": 0.0,
+            "dice": 0.0,
+            "iou": 0.0
+          },
+          {
+            "class": 3,
+            "name": "飞溅",
+            "support": 0,
+            "predicted": 998,
+            "precision": 0.0,
+            "recall": 0.0,
+            "dice": 0.0,
+            "iou": 0.0
+          },
+          {
+            "class": 4,
+            "name": "未熔合",
+            "support": 0,
+            "predicted": 3573,
+            "precision": 0.0,
+            "recall": 0.0,
+            "dice": 0.0,
+            "iou": 0.0
+          }
+        ],
+        "macro_fg": {
+          "n_present": 1,
+          "classes": [
+            1
+          ],
+          "precision": 0.958923442495074,
+          "recall": 0.9229370498874923,
+          "dice": 0.9405861663675796,
+          "iou": 0.8878364020815026
+        }
+      },
+      "instance_class2": {
+        "gt_instances": 0,
+        "pred_instances": 59,
+        "matched_gt": 0,
+        "matched_pred": 0,
+        "detection_recall": null,
+        "detection_precision": 0.0,
+        "fp_instances": 59,
+        "mean_matched_iou": null
+      },
+      "class_pixels": {
+        "0": 11833597,
+        "1": 887124,
+        "2": 54228,
+        "3": 998,
+        "4": 3573
+      },
+      "class2_components": 59,
+      "class2_components_ge64": 45,
+      "class3_components": 36,
+      "class4_components": 43
+    }
+  },
+  "changed_pixels": 198,
+  "transitions": {
+    "1->0": 10,
+    "3->0": 10,
+    "3->1": 28,
+    "0->1": 15,
+    "2->1": 50,
+    "4->1": 58,
+    "1->2": 26,
+    "1->4": 1
+  },
+  "confidence_defect_pixels": {
+    "2": {
+      "n": 54252,
+      "min": 0.34586089849472046,
+      "p01": 0.5097751021385193,
+      "p10": 0.6152716875076294,
+      "median": 0.9268218278884888,
+      "below_0.45": 27
+    },
+    "3": {
+      "n": 1036,
+      "min": 0.3119325339794159,
+      "p01": 0.38391438126564026,
+      "p10": 0.5895189046859741,
+      "median": 0.9911959171295166,
+      "below_0.45": 37
+    },
+    "4": {
+      "n": 3630,
+      "min": 0.3390650153160095,
+      "p01": 0.4363582730293274,
+      "p10": 0.56043541431427,
+      "median": 0.9447150230407715,
+      "below_0.45": 56
+    }
+  }
+}

@@ -412,6 +412,7 @@ class PureDualUNet(nn.Module):
         point_feat=None, point_xyz=None, point_geom=None, point_uv=None,
         point_token=None, point_valid=None,
         return_token_features: bool = False,
+        return_gate_maps: bool = False,
         modality: str = "full",
     ):
         if modality not in ("full", "image_only", "point_only"):
@@ -434,6 +435,7 @@ class PureDualUNet(nn.Module):
         boxes = []
         logits_list, probs_list, unc_list, hr_list = [], [], [], []
         token_features = []
+        gate_maps = []
         style_out = None
         z_style = None
 
@@ -532,6 +534,8 @@ class PureDualUNet(nn.Module):
                 e2 = torch.zeros_like(e2)
                 e4 = torch.zeros_like(e4)
                 e8 = torch.zeros_like(e8)
+            if return_gate_maps:
+                gate_maps.append(w1)
             f1 = self.fuse_convs[0](
                 torch.cat([e1, w1 * q1], dim=0).unsqueeze(0)
             )[0]
@@ -678,6 +682,7 @@ class PureDualUNet(nn.Module):
             "img_probs_mc": img_probs_mc,
             "img_uncertainty": img_uncertainty,
             "token_features": token_features if return_token_features else None,
+            "roi_gates": gate_maps if return_gate_maps else None,
             "roi_boxes": boxes_t,
             "z_style": z_style,
             "mu_style_prior": style_out["mu_prior"] if style_out else None,

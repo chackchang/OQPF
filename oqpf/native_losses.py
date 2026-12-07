@@ -23,6 +23,53 @@ def _weighted_class_mean(loss: torch.Tensor, weights: torch.Tensor | None):
     return (loss * w).sum() / w.sum().clamp_min(1e-6)
 
 
+def _active_class_mask(
+    tp: torch.Tensor, fn: torch.Tensor, fp: torch.Tensor, num_classes: int,
+) -> torch.Tensor:
+    """Background/bead always count; rare defect classes only when present or
+    when they have a clear false-positive mass."""
+    active = torch.ones(num_classes, dtype=torch.bool, device=tp.device)
+    if num_classes > 2:
+        present = (tp[2:] + fn[2:]) > 0.0
+        false_positive = fp[2:] > 15.0
+        active[2:] = present | false_positive
+    return active
+
+
+def _masked_class_weights(
+    weights: torch.Tensor | None, active: torch.Tensor, ref: torch.Tensor,
+) -> torch.Tensor:
+    if weights is None:
+        w = torch.ones(
+            active.shape[0], dtype=ref.dtype, device=ref.device
+        )
+    else:
+        w = weights.to(device=ref.device, dtype=ref.dtype)
+    return w * active.to(w.dtype)
+
+
+def _focal_cross_entropy(
+    logits: torch.Tensor, target: torch.Tensor, weight: torch.Tensor | None = None,
+    gamma: float = 1.5, ignore_index: int = 255,
+) -> torch.Tensor:
+    """Cross-entropy with ``(1 - pt) ** gamma`` hard-example modulation."""
+    log_probs = F.log_softmax(logits, dim=1)
+    safe_target = target.clamp_min(0)
+    log_pt = log_probs.gather(1, safe_target.unsqueeze(1)).squeeze(1)
+    pt = log_pt.exp()
+    loss = -(1.0 - pt).pow(float(gamma)) * log_pt
+    valid = target != ignore_index
+    if not bool(valid.any()):
+        return logits.sum() * 0.0
+    if weight is None:
+        return loss[valid].mean()
+    w = weight.to(device=logits.device, dtype=logits.dtype)
+    pix_w = w.gather(0, safe_target.reshape(-1)).reshape(target.shape)
+    loss = loss * pix_w
+    denom = pix_w[valid].sum().clamp_min(1e-6)
+    return loss[valid].sum() / denom
+
+
 def _tversky_params(logits: torch.Tensor, num_classes: int):
     alpha = logits.new_tensor([0.5] + [0.35] * (num_classes - 1))
     beta = logits.new_tensor([0.5] + [0.65] * (num_classes - 1))
@@ -42,6 +89,8 @@ def _tversky_tokens(
     fn = ((1.0 - probs) * onehot).sum(dims)
     alpha, beta = _tversky_params(logits, num_classes)
     index = (tp + 1.0) / (tp + alpha * fp + beta * fn + 1.0)
+    active = _active_class_mask(tp, fn, fp, num_classes)
+    weights = _masked_class_weights(weights, active, tp)
     return _weighted_class_mean(1.0 - index, weights)
 
 
@@ -57,6 +106,8 @@ def _tversky_points(
     fn = ((1.0 - p) * t).sum(0)
     alpha, beta = _tversky_params(logits, num_classes)
     index = (tp + 1.0) / (tp + alpha * fp + beta * fn + 1.0)
+    active = _active_class_mask(tp, fn, fp, num_classes)
+    weights = _masked_class_weights(weights, active, tp)
     return _weighted_class_mean(1.0 - index, weights)
 
 
@@ -77,7 +128,9 @@ def _tversky_dense(
         fn = ((1.0 - p) * t).sum(1)
         alpha, beta = _tversky_params(logits, num_classes)
         index = (tp + 1.0) / (tp + alpha * fp + beta * fn + 1.0)
-        losses.append(_weighted_class_mean(1.0 - index, weights))
+        active = _active_class_mask(tp, fn, fp, num_classes)
+        masked = _masked_class_weights(weights, active, tp)
+        losses.append(_weighted_class_mean(1.0 - index, masked))
     if not losses:
         return logits.sum() * 0.0
     return torch.stack(losses).mean()
@@ -176,7 +229,7 @@ class PureDualUNetLoss(nn.Module):
 
         if roi_labels is not None:
             target = roi_labels.to(out["img_logits"].device)
-            img_ce = F.cross_entropy(
+            img_ce = _focal_cross_entropy(
                 out["img_logits"], target, weight=w_img_cls,
                 ignore_index=255,
             )
@@ -190,7 +243,9 @@ class PureDualUNetLoss(nn.Module):
             if bool(valid.any()):
                 logits = out["img_logits"][valid]
                 target = img_labels[valid]
-                img_ce = F.cross_entropy(logits, target, weight=w_img_cls)
+                img_ce = _focal_cross_entropy(
+                    logits, target, weight=w_img_cls
+                )
                 img_dice = _tversky_tokens(logits, target, c, w_img_cls)
             else:
                 img_ce = img_dice = zero
@@ -208,7 +263,7 @@ class PureDualUNetLoss(nn.Module):
             if logits.shape[1] == 0 or not bool(mask.any()):
                 continue
             mask = self._balanced_point_mask(target, mask)
-            pt_ce.append(F.cross_entropy(
+            pt_ce.append(_focal_cross_entropy(
                 logits[0][mask], target[mask], weight=w_pt_cls
             ))
             pt_dice.append(_tversky_points(
