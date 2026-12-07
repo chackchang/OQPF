@@ -1,0 +1,965 @@
+{
+  "checkpoint": "checkpoints/oqpf_v4_focal_tversky/best_defect.pt",
+  "seed": 0,
+  "postprocess": {
+    "defect_conf_thresh": 0.5,
+    "min_area_by_class": {
+      "2": 240,
+      "3": 80,
+      "4": 100
+    },
+    "min_defect_area": 120,
+    "morphology": "disabled"
+  },
+  "splits": {
+    "val": {
+      "split": "val",
+      "n_frames": 8,
+      "modes": {
+        "image_only": {
+          "pixel": {
+            "per_class": [
+              {
+                "class": 0,
+                "name": "背景",
+                "support": 99933757,
+                "predicted": 99852165,
+                "precision": 0.999781456916833,
+                "recall": 0.9989651745005445,
+                "dice": 0.9993731490249849,
+                "iou": 0.9987470834419357
+              },
+              {
+                "class": 1,
+                "name": "焊道",
+                "support": 2085095,
+                "predicted": 2248557,
+                "precision": 0.8951363029711944,
+                "recall": 0.9653109330749918,
+                "dice": 0.9289001516503863,
+                "iou": 0.8672395510854255
+              },
+              {
+                "class": 2,
+                "name": "凹陷",
+                "support": 211010,
+                "predicted": 133540,
+                "precision": 0.5937022614946832,
+                "recall": 0.3757310080090991,
+                "dice": 0.46021187055579743,
+                "iou": 0.2988799963810048
+              },
+              {
+                "class": 3,
+                "name": "飞溅",
+                "support": 117,
+                "predicted": 0,
+                "precision": 0.0,
+                "recall": 0.0,
+                "dice": 0.0,
+                "iou": 0.0
+              },
+              {
+                "class": 4,
+                "name": "未熔合",
+                "support": 6181,
+                "predicted": 1898,
+                "precision": 0.37776606954689146,
+                "recall": 0.116000647144475,
+                "dice": 0.17749721500185667,
+                "iou": 0.0973920130399348
+              }
+            ],
+            "macro_fg": {
+              "n_present": 4,
+              "classes": [
+                1,
+                2,
+                3,
+                4
+              ],
+              "precision": 0.4666511585031922,
+              "recall": 0.36426064705714145,
+              "dice": 0.3916523093020101,
+              "iou": 0.3158778901265913
+            }
+          },
+          "instance": {
+            "2": {
+              "gt": 127,
+              "pred": 125,
+              "matched": 83,
+              "recall": 0.6535433070866141,
+              "precision": 0.664,
+              "fp_per_frame": 5.25
+            },
+            "3": {
+              "gt": 2,
+              "pred": 0,
+              "matched": 0,
+              "recall": 0.0,
+              "precision": 0.0,
+              "fp_per_frame": 0.0
+            },
+            "4": {
+              "gt": 16,
+              "pred": 12,
+              "matched": 5,
+              "recall": 0.3125,
+              "precision": 0.4166666666666667,
+              "fp_per_frame": 0.875
+            }
+          },
+          "instance_combined": {
+            "gt": 145,
+            "pred": 137,
+            "matched": 88,
+            "recall": 0.6068965517241379,
+            "precision": 0.6423357664233577,
+            "fp_per_frame": 6.125
+          }
+        },
+        "point_only": {
+          "pixel": {
+            "per_class": [
+              {
+                "class": 0,
+                "name": "背景",
+                "support": 99933757,
+                "predicted": 99582950,
+                "precision": 0.9998229315359708,
+                "recall": 0.9963131577250718,
+                "dice": 0.9980649590412496,
+                "iou": 0.9961373923864391
+              },
+              {
+                "class": 1,
+                "name": "焊道",
+                "support": 2085095,
+                "predicted": 2372162,
+                "precision": 0.821159347464465,
+                "recall": 0.9342130694284912,
+                "dice": 0.8740456294084007,
+                "iou": 0.7762709149120842
+              },
+              {
+                "class": 2,
+                "name": "凹陷",
+                "support": 211010,
+                "predicted": 265562,
+                "precision": 0.5369028701395531,
+                "recall": 0.675707312449647,
+                "dice": 0.5983607933323821,
+                "iou": 0.4269007248698318
+              },
+              {
+                "class": 3,
+                "name": "飞溅",
+                "support": 117,
+                "predicted": 2166,
+                "precision": 0.0,
+                "recall": 0.0,
+                "dice": 0.0,
+                "iou": 0.0
+              },
+              {
+                "class": 4,
+                "name": "未熔合",
+                "support": 6181,
+                "predicted": 13320,
+                "precision": 0.2599099099099099,
+                "recall": 0.5601035431160006,
+                "dice": 0.35505871493769553,
+                "iou": 0.21584886838331566
+              }
+            ],
+            "macro_fg": {
+              "n_present": 4,
+              "classes": [
+                1,
+                2,
+                3,
+                4
+              ],
+              "precision": 0.40449303187848196,
+              "recall": 0.5425059812485347,
+              "dice": 0.4568662844196196,
+              "iou": 0.35475512704130796
+            }
+          },
+          "instance": {
+            "2": {
+              "gt": 127,
+              "pred": 141,
+              "matched": 94,
+              "recall": 0.7401574803149606,
+              "precision": 0.6666666666666666,
+              "fp_per_frame": 5.875
+            },
+            "3": {
+              "gt": 2,
+              "pred": 11,
+              "matched": 0,
+              "recall": 0.0,
+              "precision": 0.0,
+              "fp_per_frame": 1.375
+            },
+            "4": {
+              "gt": 16,
+              "pred": 46,
+              "matched": 12,
+              "recall": 0.75,
+              "precision": 0.2608695652173913,
+              "fp_per_frame": 4.25
+            }
+          },
+          "instance_combined": {
+            "gt": 145,
+            "pred": 198,
+            "matched": 106,
+            "recall": 0.7310344827586207,
+            "precision": 0.5353535353535354,
+            "fp_per_frame": 11.5
+          }
+        },
+        "full": {
+          "pixel": {
+            "per_class": [
+              {
+                "class": 0,
+                "name": "背景",
+                "support": 99933757,
+                "predicted": 99875588,
+                "precision": 0.9998951996157459,
+                "recall": 0.9993131850331615,
+                "dice": 0.9996041076056777,
+                "iou": 0.9992085285488834
+              },
+              {
+                "class": 1,
+                "name": "焊道",
+                "support": 2085095,
+                "predicted": 2128267,
+                "precision": 0.9391800934751138,
+                "recall": 0.9586258659677377,
+                "dice": 0.9488033546607199,
+                "iou": 0.9025935907115531
+              },
+              {
+                "class": 2,
+                "name": "凹陷",
+                "support": 211010,
+                "predicted": 227099,
+                "precision": 0.6649214659685864,
+                "recall": 0.715620112790863,
+                "dice": 0.6893398674759021,
+                "iou": 0.5259486043482198
+              },
+              {
+                "class": 3,
+                "name": "飞溅",
+                "support": 117,
+                "predicted": 0,
+                "precision": 0.0,
+                "recall": 0.0,
+                "dice": 0.0,
+                "iou": 0.0
+              },
+              {
+                "class": 4,
+                "name": "未熔合",
+                "support": 6181,
+                "predicted": 5206,
+                "precision": 0.8163657318478679,
+                "recall": 0.6875910046917975,
+                "dice": 0.7464652674102046,
+                "iou": 0.5954883004063332
+              }
+            ],
+            "macro_fg": {
+              "n_present": 4,
+              "classes": [
+                1,
+                2,
+                3,
+                4
+              ],
+              "precision": 0.605116822822892,
+              "recall": 0.5904592458625996,
+              "dice": 0.5961521223867066,
+              "iou": 0.5060076238665265
+            }
+          },
+          "instance": {
+            "2": {
+              "gt": 127,
+              "pred": 113,
+              "matched": 96,
+              "recall": 0.7559055118110236,
+              "precision": 0.8495575221238938,
+              "fp_per_frame": 2.125
+            },
+            "3": {
+              "gt": 2,
+              "pred": 0,
+              "matched": 0,
+              "recall": 0.0,
+              "precision": 0.0,
+              "fp_per_frame": 0.0
+            },
+            "4": {
+              "gt": 16,
+              "pred": 15,
+              "matched": 15,
+              "recall": 0.9375,
+              "precision": 1.0,
+              "fp_per_frame": 0.0
+            }
+          },
+          "instance_combined": {
+            "gt": 145,
+            "pred": 128,
+            "matched": 111,
+            "recall": 0.7655172413793103,
+            "precision": 0.8671875,
+            "fp_per_frame": 2.125
+          }
+        }
+      },
+      "per_frame": [
+        {
+          "split": "val",
+          "frame": "frame_0016",
+          "mode": "image_only",
+          "fg_dice": 0.367681711600482,
+          "fg_iou": 0.309873235064208,
+          "dep_iou": 0.11392988929889299,
+          "dep_recall": 0.13113883727103795,
+          "dep_precision": 0.464722483537159,
+          "lof_iou": 0.0,
+          "bead_iou": 0.815689815893731
+        },
+        {
+          "split": "val",
+          "frame": "frame_0016",
+          "mode": "point_only",
+          "fg_dice": 0.4931524898427205,
+          "fg_iou": 0.39551216791920946,
+          "dep_iou": 0.4930143365902657,
+          "dep_recall": 0.7166179984072206,
+          "dep_precision": 0.6124092558983666,
+          "lof_iou": 0.0,
+          "bead_iou": 0.6935221671673625
+        },
+        {
+          "split": "val",
+          "frame": "frame_0016",
+          "mode": "full",
+          "fg_dice": 0.5628781251311038,
+          "fg_iou": 0.4939299546005416,
+          "dep_iou": 0.6068816318120943,
+          "dep_recall": 0.7819219538093974,
+          "dep_precision": 0.730530753968254,
+          "lof_iou": 0.0,
+          "bead_iou": 0.8749082319895305
+        },
+        {
+          "split": "val",
+          "frame": "frame_0017",
+          "mode": "image_only",
+          "fg_dice": 0.5920684991423258,
+          "fg_iou": 0.47358429780933514,
+          "dep_iou": 0.3456210750640459,
+          "dep_recall": 0.41914109754756407,
+          "dep_precision": 0.6633452266991559,
+          "lof_iou": 0.19488428745432398,
+          "bead_iou": 0.8802475309096355
+        },
+        {
+          "split": "val",
+          "frame": "frame_0017",
+          "mode": "point_only",
+          "fg_dice": 0.6021348817996356,
+          "fg_iou": 0.46923676792755914,
+          "dep_iou": 0.42895599654874894,
+          "dep_recall": 0.6834378093038601,
+          "dep_precision": 0.5353174261348953,
+          "lof_iou": 0.19616685456595265,
+          "bead_iou": 0.7825874526679758
+        },
+        {
+          "split": "val",
+          "frame": "frame_0017",
+          "mode": "full",
+          "fg_dice": 0.8167140650374921,
+          "fg_iou": 0.7036134632616821,
+          "dep_iou": 0.5449237547319118,
+          "dep_recall": 0.7005113823820521,
+          "dep_precision": 0.7104338612536248,
+          "lof_iou": 0.6538099717779868,
+          "bead_iou": 0.9121066632751476
+        },
+        {
+          "split": "val",
+          "frame": "frame_0018",
+          "mode": "image_only",
+          "fg_dice": 0.5639474962697643,
+          "fg_iou": 0.4485506782428585,
+          "dep_iou": 0.29948563320326355,
+          "dep_recall": 0.3925466127307388,
+          "dep_precision": 0.558163366500281,
+          "lof_iou": 0.17716535433070865,
+          "bead_iou": 0.8690010471946032
+        },
+        {
+          "split": "val",
+          "frame": "frame_0018",
+          "mode": "point_only",
+          "fg_dice": 0.5991485233852248,
+          "fg_iou": 0.46827959467050834,
+          "dep_iou": 0.43113214990138066,
+          "dep_recall": 0.635211791509741,
+          "dep_precision": 0.5730014260548612,
+          "lof_iou": 0.186041439476554,
+          "bead_iou": 0.7876651946335905
+        },
+        {
+          "split": "val",
+          "frame": "frame_0018",
+          "mode": "full",
+          "fg_dice": 0.799784643758915,
+          "fg_iou": 0.6817462959730104,
+          "dep_iou": 0.509911235013426,
+          "dep_recall": 0.6931231692007254,
+          "dep_precision": 0.6585963904658817,
+          "lof_iou": 0.6330935251798561,
+          "bead_iou": 0.9022341277257488
+        },
+        {
+          "split": "val",
+          "frame": "frame_0019",
+          "mode": "image_only",
+          "fg_dice": 0.49600782779250213,
+          "fg_iou": 0.4094700349298439,
+          "dep_iou": 0.3160402957736924,
+          "dep_recall": 0.3886015765108229,
+          "dep_precision": 0.6286051610726935,
+          "lof_iou": 0.0392,
+          "bead_iou": 0.8731698090158395
+        },
+        {
+          "split": "val",
+          "frame": "frame_0019",
+          "mode": "point_only",
+          "fg_dice": 0.650105280891793,
+          "fg_iou": 0.508899858748909,
+          "dep_iou": 0.44238775205782244,
+          "dep_recall": 0.6802977853776536,
+          "dep_precision": 0.5584982537834692,
+          "lof_iou": 0.2933425797503467,
+          "bead_iou": 0.7909692444385579
+        },
+        {
+          "split": "val",
+          "frame": "frame_0019",
+          "mode": "full",
+          "fg_dice": 0.7758723089306351,
+          "fg_iou": 0.6527037124253104,
+          "dep_iou": 0.5561993759894256,
+          "dep_recall": 0.7546398632022355,
+          "dep_precision": 0.6789875602754376,
+          "lof_iou": 0.49329123914759276,
+          "bead_iou": 0.9086205221389132
+        },
+        {
+          "split": "val",
+          "frame": "frame_0020",
+          "mode": "image_only",
+          "fg_dice": 0.43086416886542217,
+          "fg_iou": 0.3629720825249048,
+          "dep_iou": 0.22270509301616345,
+          "dep_recall": 0.29119728840594156,
+          "dep_precision": 0.48634698634698637,
+          "lof_iou": 0.0,
+          "bead_iou": 0.8662111545585511
+        },
+        {
+          "split": "val",
+          "frame": "frame_0020",
+          "mode": "point_only",
+          "fg_dice": 0.5045998521851631,
+          "fg_iou": 0.41262200406119215,
+          "dep_iou": 0.4913636078135796,
+          "dep_recall": 0.7798823646695244,
+          "dep_precision": 0.5704805658863852,
+          "lof_iou": 0.0,
+          "bead_iou": 0.7465024043699969
+        },
+        {
+          "split": "val",
+          "frame": "frame_0020",
+          "mode": "full",
+          "fg_dice": 0.5491447869376074,
+          "fg_iou": 0.4800886638036658,
+          "dep_iou": 0.5352962043277758,
+          "dep_recall": 0.7521682783371548,
+          "dep_precision": 0.6499267809458179,
+          "lof_iou": 0.0,
+          "bead_iou": 0.9049697870832216
+        },
+        {
+          "split": "val",
+          "frame": "frame_0021",
+          "mode": "image_only",
+          "fg_dice": 0.46568992036936363,
+          "fg_iou": 0.38702298590124157,
+          "dep_iou": 0.31740886650376504,
+          "dep_recall": 0.3865775888247798,
+          "dep_precision": 0.6395056766803978,
+          "lof_iou": 0.0,
+          "bead_iou": 0.8436600911999597
+        },
+        {
+          "split": "val",
+          "frame": "frame_0021",
+          "mode": "point_only",
+          "fg_dice": 0.6587516808925927,
+          "fg_iou": 0.5090560952939618,
+          "dep_iou": 0.3928778648099797,
+          "dep_recall": 0.6580018220467658,
+          "dep_precision": 0.4936887673729779,
+          "lof_iou": 0.3837072018890201,
+          "bead_iou": 0.7505832191828854
+        },
+        {
+          "split": "val",
+          "frame": "frame_0021",
+          "mode": "full",
+          "fg_dice": 0.8325696397985506,
+          "fg_iou": 0.7273358985898281,
+          "dep_iou": 0.5248859307631127,
+          "dep_recall": 0.7615548132402065,
+          "dep_precision": 0.6281120072133447,
+          "lof_iou": 0.7586206896551724,
+          "bead_iou": 0.8985010753511993
+        },
+        {
+          "split": "val",
+          "frame": "frame_0022",
+          "mode": "image_only",
+          "fg_dice": 0.4402450286549353,
+          "fg_iou": 0.36928126535714006,
+          "dep_iou": 0.24610616040294458,
+          "dep_recall": 0.32980269989615785,
+          "dep_precision": 0.4923267710432491,
+          "lof_iou": 0.0,
+          "bead_iou": 0.8617376356684756
+        },
+        {
+          "split": "val",
+          "frame": "frame_0022",
+          "mode": "point_only",
+          "fg_dice": 0.5752714682625885,
+          "fg_iou": 0.43900296642896935,
+          "dep_iou": 0.34791210530480887,
+          "dep_recall": 0.6847871235721703,
+          "dep_precision": 0.41425340787737924,
+          "lof_iou": 0.2092097782831154,
+          "bead_iou": 0.7598870156989836
+        },
+        {
+          "split": "val",
+          "frame": "frame_0022",
+          "mode": "full",
+          "fg_dice": 0.7774947240746654,
+          "fg_iou": 0.6556708460380394,
+          "dep_iou": 0.44897079426662356,
+          "dep_recall": 0.6489096573208722,
+          "dep_precision": 0.5930249110320285,
+          "lof_iou": 0.6252220248667851,
+          "bead_iou": 0.8928197189807097
+        },
+        {
+          "split": "val",
+          "frame": "frame_0023",
+          "mode": "image_only",
+          "fg_dice": 0.5316795003652716,
+          "fg_iou": 0.4287109566380121,
+          "dep_iou": 0.3116107224274821,
+          "dep_recall": 0.3914417379855168,
+          "dep_precision": 0.6044218551461246,
+          "lof_iou": 0.10465116279069768,
+          "bead_iou": 0.8698709846958568
+        },
+        {
+          "split": "val",
+          "frame": "frame_0023",
+          "mode": "point_only",
+          "fg_dice": 0.6261840142811413,
+          "fg_iou": 0.48928988106991644,
+          "dep_iou": 0.44092256152557663,
+          "dep_recall": 0.6758393680052667,
+          "dep_precision": 0.5591807832670624,
+          "lof_iou": 0.2380538662033015,
+          "bead_iou": 0.7888932154808714
+        },
+        {
+          "split": "val",
+          "frame": "frame_0023",
+          "mode": "full",
+          "fg_dice": 0.8035445152821795,
+          "fg_iou": 0.6863959416152746,
+          "dep_iou": 0.5097967981786916,
+          "dep_recall": 0.6928571428571428,
+          "dep_precision": 0.6586457225107955,
+          "lof_iou": 0.6522702104097453,
+          "bead_iou": 0.8971208162573869
+        }
+      ]
+    },
+    "test": {
+      "split": "test",
+      "n_frames": 1,
+      "modes": {
+        "image_only": {
+          "pixel": {
+            "per_class": [
+              {
+                "class": 0,
+                "name": "背景",
+                "support": 11857806,
+                "predicted": 11837612,
+                "precision": 0.9984517992311287,
+                "recall": 0.9967514226493501,
+                "dice": 0.9976008863823377,
+                "iou": 0.995213256705697
+              },
+              {
+                "class": 1,
+                "name": "焊道",
+                "support": 921714,
+                "predicted": 915657,
+                "precision": 0.9585226782517908,
+                "recall": 0.9522237917618698,
+                "dice": 0.9553628526846238,
+                "iou": 0.9145403790587198
+              },
+              {
+                "class": 2,
+                "name": "凹陷",
+                "support": 0,
+                "predicted": 25656,
+                "precision": 0.0,
+                "recall": 0.0,
+                "dice": 0.0,
+                "iou": 0.0
+              },
+              {
+                "class": 3,
+                "name": "飞溅",
+                "support": 0,
+                "predicted": 0,
+                "precision": 0.0,
+                "recall": 0.0,
+                "dice": 0.0,
+                "iou": 0.0
+              },
+              {
+                "class": 4,
+                "name": "未熔合",
+                "support": 0,
+                "predicted": 595,
+                "precision": 0.0,
+                "recall": 0.0,
+                "dice": 0.0,
+                "iou": 0.0
+              }
+            ],
+            "macro_fg": {
+              "n_present": 1,
+              "classes": [
+                1
+              ],
+              "precision": 0.9585226782517908,
+              "recall": 0.9522237917618698,
+              "dice": 0.9553628526846238,
+              "iou": 0.9145403790587198
+            }
+          },
+          "instance": {
+            "2": {
+              "gt": 0,
+              "pred": 38,
+              "matched": 0,
+              "recall": null,
+              "precision": 0.0,
+              "fp_per_frame": 38.0
+            },
+            "3": {
+              "gt": 0,
+              "pred": 0,
+              "matched": 0,
+              "recall": null,
+              "precision": 0.0,
+              "fp_per_frame": 0.0
+            },
+            "4": {
+              "gt": 0,
+              "pred": 3,
+              "matched": 0,
+              "recall": null,
+              "precision": 0.0,
+              "fp_per_frame": 3.0
+            }
+          },
+          "instance_combined": {
+            "gt": 0,
+            "pred": 41,
+            "matched": 0,
+            "recall": null,
+            "precision": 0.0,
+            "fp_per_frame": 41.0
+          }
+        },
+        "point_only": {
+          "pixel": {
+            "per_class": [
+              {
+                "class": 0,
+                "name": "背景",
+                "support": 11857806,
+                "predicted": 11769367,
+                "precision": 0.9930504333835456,
+                "recall": 0.9856439715745055,
+                "dice": 0.989333340895248,
+                "iou": 0.9788918353867525
+              },
+              {
+                "class": 1,
+                "name": "焊道",
+                "support": 921714,
+                "predicted": 925002,
+                "precision": 0.8299084758735656,
+                "recall": 0.8328689810505211,
+                "dice": 0.8313860929347013,
+                "iou": 0.7114292307392899
+              },
+              {
+                "class": 2,
+                "name": "凹陷",
+                "support": 0,
+                "predicted": 67461,
+                "precision": 0.0,
+                "recall": 0.0,
+                "dice": 0.0,
+                "iou": 0.0
+              },
+              {
+                "class": 3,
+                "name": "飞溅",
+                "support": 0,
+                "predicted": 3762,
+                "precision": 0.0,
+                "recall": 0.0,
+                "dice": 0.0,
+                "iou": 0.0
+              },
+              {
+                "class": 4,
+                "name": "未熔合",
+                "support": 0,
+                "predicted": 13928,
+                "precision": 0.0,
+                "recall": 0.0,
+                "dice": 0.0,
+                "iou": 0.0
+              }
+            ],
+            "macro_fg": {
+              "n_present": 1,
+              "classes": [
+                1
+              ],
+              "precision": 0.8299084758735656,
+              "recall": 0.8328689810505211,
+              "dice": 0.8313860929347013,
+              "iou": 0.7114292307392899
+            }
+          },
+          "instance": {
+            "2": {
+              "gt": 0,
+              "pred": 57,
+              "matched": 0,
+              "recall": null,
+              "precision": 0.0,
+              "fp_per_frame": 57.0
+            },
+            "3": {
+              "gt": 0,
+              "pred": 21,
+              "matched": 0,
+              "recall": null,
+              "precision": 0.0,
+              "fp_per_frame": 21.0
+            },
+            "4": {
+              "gt": 0,
+              "pred": 44,
+              "matched": 0,
+              "recall": null,
+              "precision": 0.0,
+              "fp_per_frame": 44.0
+            }
+          },
+          "instance_combined": {
+            "gt": 0,
+            "pred": 122,
+            "matched": 0,
+            "recall": null,
+            "precision": 0.0,
+            "fp_per_frame": 122.0
+          }
+        },
+        "full": {
+          "pixel": {
+            "per_class": [
+              {
+                "class": 0,
+                "name": "背景",
+                "support": 11857806,
+                "predicted": 11833394,
+                "precision": 0.9988664283467618,
+                "recall": 0.9968100338291923,
+                "dice": 0.9978371716080232,
+                "iou": 0.9956836786783498
+              },
+              {
+                "class": 1,
+                "name": "焊道",
+                "support": 921714,
+                "predicted": 891447,
+                "precision": 0.9576923810389176,
+                "recall": 0.9262439324996691,
+                "dice": 0.9417056731310678,
+                "iou": 0.8898334321768469
+              },
+              {
+                "class": 2,
+                "name": "凹陷",
+                "support": 0,
+                "predicted": 52171,
+                "precision": 0.0,
+                "recall": 0.0,
+                "dice": 0.0,
+                "iou": 0.0
+              },
+              {
+                "class": 3,
+                "name": "飞溅",
+                "support": 0,
+                "predicted": 96,
+                "precision": 0.0,
+                "recall": 0.0,
+                "dice": 0.0,
+                "iou": 0.0
+              },
+              {
+                "class": 4,
+                "name": "未熔合",
+                "support": 0,
+                "predicted": 2412,
+                "precision": 0.0,
+                "recall": 0.0,
+                "dice": 0.0,
+                "iou": 0.0
+              }
+            ],
+            "macro_fg": {
+              "n_present": 1,
+              "classes": [
+                1
+              ],
+              "precision": 0.9576923810389176,
+              "recall": 0.9262439324996691,
+              "dice": 0.9417056731310678,
+              "iou": 0.8898334321768469
+            }
+          },
+          "instance": {
+            "2": {
+              "gt": 0,
+              "pred": 31,
+              "matched": 0,
+              "recall": null,
+              "precision": 0.0,
+              "fp_per_frame": 31.0
+            },
+            "3": {
+              "gt": 0,
+              "pred": 1,
+              "matched": 0,
+              "recall": null,
+              "precision": 0.0,
+              "fp_per_frame": 1.0
+            },
+            "4": {
+              "gt": 0,
+              "pred": 13,
+              "matched": 0,
+              "recall": null,
+              "precision": 0.0,
+              "fp_per_frame": 13.0
+            }
+          },
+          "instance_combined": {
+            "gt": 0,
+            "pred": 45,
+            "matched": 0,
+            "recall": null,
+            "precision": 0.0,
+            "fp_per_frame": 45.0
+          }
+        }
+      },
+      "per_frame": [
+        {
+          "split": "test",
+          "frame": "1",
+          "mode": "image_only",
+          "fg_dice": 0.9553628526846238,
+          "fg_iou": 0.9145403790587198,
+          "dep_iou": 0.0,
+          "dep_recall": 0.0,
+          "dep_precision": 0.0,
+          "lof_iou": 0.0,
+          "bead_iou": 0.9145403790587198
+        },
+        {
+          "split": "test",
+          "frame": "1",
+          "mode": "point_only",
+          "fg_dice": 0.8313860929347013,
+          "fg_iou": 0.7114292307392899,
+          "dep_iou": 0.0,
+          "dep_recall": 0.0,
+          "dep_precision": 0.0,
+          "lof_iou": 0.0,
+          "bead_iou": 0.7114292307392899
+        },
+        {
+          "split": "test",
+          "frame": "1",
+          "mode": "full",
+          "fg_dice": 0.9417056731310678,
+          "fg_iou": 0.8898334321768469,
+          "dep_iou": 0.0,
+          "dep_recall": 0.0,
+          "dep_precision": 0.0,
+          "lof_iou": 0.0,
+          "bead_iou": 0.8898334321768469
+        }
+      ]
+    }
+  }
+}
