@@ -29,6 +29,29 @@ import train as train_mod
 
 
 
+def _parse_min_area_map(value: str) -> dict[int, int]:
+    """Parse ``"2:320,3:80,4:100"`` into ``{2:320,3:80,4:100}``."""
+    out: dict[int, int] = {}
+    if value is None or str(value).strip() == "":
+        return out
+    for item in str(value).split(","):
+        item = item.strip()
+        if not item:
+            continue
+        if ":" not in item:
+            raise argparse.ArgumentTypeError(
+                f"expected class:area, got '{item}'"
+            )
+        cls, area = item.split(":", 1)
+        try:
+            out[int(cls)] = int(area)
+        except ValueError as exc:
+            raise argparse.ArgumentTypeError(
+                f"expected integer class:area, got '{item}'"
+            ) from exc
+    return out
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="OQ-PF single-frame inference")
     p.add_argument("--checkpoint", required=True, type=str)
@@ -50,15 +73,21 @@ def build_parser() -> argparse.ArgumentParser:
                         "band is the outer N px of the bead/bank-foot "
                         "transition. 0 disables (default); 28 px was "
                         "validated on 3120x4096 captures.")
-    p.add_argument("--defect-conf-thresh", default=0.35, type=float,
+    p.add_argument("--defect-conf-thresh", default=0.50, type=float,
                    help="minimum softmax confidence for class>=2 defects; "
                         "low-confidence defects fall back to background/bead")
     p.add_argument("--require-pt-confirm",
                    action=argparse.BooleanOptionalAction, default=False,
                    help="on high-quality point regions, require the point "
                         "head to confirm image defects")
-    p.add_argument("--min-defect-area", default=150, type=int,
-                   help="remove defect components smaller than this area")
+    p.add_argument("--min-defect-area", default=120, type=int,
+                   help="fallback minimum component area for defect classes "
+                        "not listed in --min-area-by-class")
+    p.add_argument("--min-area-by-class",
+                   default="2:320,3:80,4:100",
+                   type=_parse_min_area_map,
+                   help="class-aware minimum component areas, e.g. "
+                        "'2:320,3:80,4:100'; empty string disables")
     p.add_argument("--num-samples", default=4, type=int,
                    help="prior style samples per ROI (MC uncertainty)")
     p.add_argument("--seed", default=-1, type=int,
@@ -73,7 +102,9 @@ def build_parser() -> argparse.ArgumentParser:
 def postprocess_defects(canvas: np.ndarray, class_ids, kernel_size: int,
                         iterations: int = 1,
                         suppress_border_px: int = 0,
-                        min_defect_area: int = 0) -> np.ndarray:
+                        min_defect_area: int = 0,
+                        min_area_by_class: dict[int, int] | None = None,
+                        ) -> np.ndarray:
     """Morphology close + optional border-defect suppression.
 
     ``suppress_border_px`` changes no model forward pass: after stitching,
@@ -111,10 +142,16 @@ def postprocess_defects(canvas: np.ndarray, class_ids, kernel_size: int,
         out[border & (out >= 2)] = 1
 
     min_area = int(min_defect_area)
-    if min_area > 0:
+    area_map = {
+        int(k): int(v) for k, v in (min_area_by_class or {}).items()
+    }
+    if min_area > 0 or any(v > 0 for v in area_map.values()):
         import cv2
 
         for cid in range(2, int(out.max()) + 1):
+            threshold = int(area_map.get(cid, min_area))
+            if threshold <= 0:
+                continue
             mask = (out == cid).astype(np.uint8)
             if not bool(mask.any()):
                 continue
@@ -122,7 +159,7 @@ def postprocess_defects(canvas: np.ndarray, class_ids, kernel_size: int,
                 mask, connectivity=8
             )
             for i in range(1, n):
-                if int(stats[i, cv2.CC_STAT_AREA]) < min_area:
+                if int(stats[i, cv2.CC_STAT_AREA]) < threshold:
                     out[labels == i] = 1
     return out
 
@@ -618,7 +655,8 @@ def _native_infer(
         int(getattr(cli, "morph_kernel", 9)),
         int(getattr(cli, "morph_iterations", 1)),
         int(getattr(cli, "suppress_border_defect_px", 0)),
-        int(getattr(cli, "min_defect_area", 50)),
+        int(getattr(cli, "min_defect_area", 120)),
+        getattr(cli, "min_area_by_class", None),
     )
 
     out_path = Path(cli.out) if cli.out else directory / "pred.png"

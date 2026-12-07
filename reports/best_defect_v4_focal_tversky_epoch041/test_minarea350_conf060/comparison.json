@@ -1,0 +1,210 @@
+{
+  "settings": {
+    "baseline": "conf0.0, min_area0",
+    "conf060_only": "conf0.60, min_area0",
+    "area350_only": "conf0.0, min_area350",
+    "combined_conf060_area350": "conf0.60, min_area350"
+  },
+  "variants": {
+    "baseline_conf0_area0": {
+      "path": "reports\\best_defect_v4_focal_tversky_epoch041\\test_thresh045\\thr000\\pred_raw.png",
+      "bead_iou": 0.8877785002551865,
+      "bead_dice": 0.9405536720914854,
+      "fg_macro_dice": 0.9405536720914854,
+      "fg_binary": {
+        "tp": 908240,
+        "fp": 37688,
+        "fn": 13474,
+        "precision": 0.9601576441335916,
+        "recall": 0.9853815825733362,
+        "iou": 0.9466730317426897,
+        "f1": 0.9726060990275438
+      },
+      "class_pixels": {
+        "0": 11833592,
+        "1": 887010,
+        "2": 54252,
+        "3": 1036,
+        "4": 3630
+      },
+      "components": {
+        "2": {
+          "all": 59,
+          "ge64": 45,
+          "ge350": 27
+        },
+        "3": {
+          "all": 38,
+          "ge64": 4,
+          "ge350": 0
+        },
+        "4": {
+          "all": 44,
+          "ge64": 19,
+          "ge350": 1
+        }
+      },
+      "components_ge64_all_defects": 68,
+      "instance_class2": {
+        "gt_instances": 0,
+        "pred_instances": 59,
+        "matched_gt": 0,
+        "matched_pred": 0,
+        "detection_recall": null,
+        "detection_precision": 0.0,
+        "fp_instances": 59,
+        "mean_matched_iou": null
+      }
+    },
+    "conf060_only": {
+      "path": "reports\\best_defect_v4_focal_tversky_epoch041\\test_minarea350_conf060\\ablation\\conf060_area0\\pred_raw.png",
+      "bead_iou": 0.892990085123302,
+      "bead_dice": 0.9434704303431533,
+      "fg_macro_dice": 0.9434704303431533,
+      "fg_binary": {
+        "tp": 908243,
+        "fp": 37634,
+        "fn": 13471,
+        "precision": 0.9602125857801808,
+        "recall": 0.9853848373790568,
+        "iou": 0.946729445415011,
+        "f1": 0.9726358715586014
+      },
+      "class_pixels": {
+        "0": 11833643,
+        "1": 892257,
+        "2": 49533,
+        "3": 929,
+        "4": 3158
+      },
+      "components": {
+        "2": {
+          "all": 52,
+          "ge64": 39,
+          "ge350": 27
+        },
+        "3": {
+          "all": 32,
+          "ge64": 4,
+          "ge350": 0
+        },
+        "4": {
+          "all": 42,
+          "ge64": 17,
+          "ge350": 0
+        }
+      },
+      "components_ge64_all_defects": 60,
+      "instance_class2": {
+        "gt_instances": 0,
+        "pred_instances": 52,
+        "matched_gt": 0,
+        "matched_pred": 0,
+        "detection_recall": null,
+        "detection_precision": 0.0,
+        "fp_instances": 52,
+        "mean_matched_iou": null
+      }
+    },
+    "area350_only": {
+      "path": "reports\\best_defect_v4_focal_tversky_epoch041\\test_minarea350_conf060\\ablation\\conf000_area350\\pred_raw.png",
+      "bead_iou": 0.8931814581022823,
+      "bead_dice": 0.9435772300428126,
+      "fg_macro_dice": 0.9435772300428126,
+      "fg_binary": {
+        "tp": 908240,
+        "fp": 37685,
+        "fn": 13474,
+        "precision": 0.9601606892724053,
+        "recall": 0.9853815825733362,
+        "iou": 0.9466759919491264,
+        "f1": 0.9726076613306961
+      },
+      "class_pixels": {
+        "0": 11833595,
+        "1": 894574,
+        "2": 50994,
+        "3": 0,
+        "4": 357
+      },
+      "components": {
+        "2": {
+          "all": 27,
+          "ge64": 27,
+          "ge350": 27
+        },
+        "3": {
+          "all": 0,
+          "ge64": 0,
+          "ge350": 0
+        },
+        "4": {
+          "all": 1,
+          "ge64": 1,
+          "ge350": 1
+        }
+      },
+      "components_ge64_all_defects": 28,
+      "instance_class2": {
+        "gt_instances": 0,
+        "pred_instances": 27,
+        "matched_gt": 0,
+        "matched_pred": 0,
+        "detection_recall": null,
+        "detection_precision": 0.0,
+        "fp_instances": 27,
+        "mean_matched_iou": null
+      }
+    },
+    "combined_conf060_area350": {
+      "path": "reports\\best_defect_v4_focal_tversky_epoch041\\test_minarea350_conf060\\pred_raw.png",
+      "bead_iou": 0.8978615617947662,
+      "bead_dice": 0.9461823558359843,
+      "fg_macro_dice": 0.9461823558359843,
+      "fg_binary": {
+        "tp": 908238,
+        "fp": 37638,
+        "fn": 13476,
+        "precision": 0.9602083148319653,
+        "recall": 0.9853794127028558,
+        "iou": 0.9467202861931804,
+        "f1": 0.9726310378616292
+      },
+      "class_pixels": {
+        "0": 11833644,
+        "1": 898990,
+        "2": 46886,
+        "3": 0,
+        "4": 0
+      },
+      "components": {
+        "2": {
+          "all": 27,
+          "ge64": 27,
+          "ge350": 27
+        },
+        "3": {
+          "all": 0,
+          "ge64": 0,
+          "ge350": 0
+        },
+        "4": {
+          "all": 0,
+          "ge64": 0,
+          "ge350": 0
+        }
+      },
+      "components_ge64_all_defects": 27,
+      "instance_class2": {
+        "gt_instances": 0,
+        "pred_instances": 27,
+        "matched_gt": 0,
+        "matched_pred": 0,
+        "detection_recall": null,
+        "detection_precision": 0.0,
+        "fp_instances": 27,
+        "mean_matched_iou": null
+      }
+    }
+  }
+}
