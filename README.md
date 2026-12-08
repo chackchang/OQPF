@@ -48,8 +48,14 @@ dataset/              # native sample loading and synchronized augmentation
 scripts/
   train.py            # training / evaluation
   infer.py            # per-RoI inference
+  train_unsup.py      # unsupervised reconstruction training
+  eval_unsup.py       # unsupervised reconstruction evaluation
+utils/tools/
   build_aligned_sample.py
   build_board_dataset.py
+  eval_quantitative.py
+  export_waam3d_benchmark.py
+  bench_unet_speed.py
 tests/
   test_pure_dual_unet.py
 utils/                # visualization and data-preparation helpers

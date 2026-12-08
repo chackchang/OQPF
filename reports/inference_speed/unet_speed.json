@@ -1,0 +1,49 @@
+{
+  "checkpoint": "checkpoints/oqpf_v4_focal_tversky/best_defect.pt",
+  "results": [
+    {
+      "mc": 1,
+      "iters": 100,
+      "warmup": 30,
+      "batch_size": 1,
+      "latency_ms_mean": 941.1893910099752,
+      "latency_ms_median": 877.6134998770431,
+      "latency_ms_p95": 956.8101998884231,
+      "fps": 1.0624854142553775,
+      "total_s": 94.12526159989648,
+      "peak_vram_mb": 3005.13232421875,
+      "tokens_min": 1287,
+      "tokens_max": 1575,
+      "points_min": 6114,
+      "points_max": 7465,
+      "native_hw": [
+        4096,
+        3120
+      ],
+      "max_tokens": 8192,
+      "max_points": 32768
+    },
+    {
+      "mc": 5,
+      "iters": 100,
+      "warmup": 30,
+      "batch_size": 1,
+      "latency_ms_mean": 1182.7225700044073,
+      "latency_ms_median": 1040.5567499110475,
+      "latency_ms_p95": 1355.1184001844376,
+      "fps": 0.8455068207553303,
+      "total_s": 118.27935549989343,
+      "peak_vram_mb": 3186.60205078125,
+      "tokens_min": 1287,
+      "tokens_max": 1575,
+      "points_min": 6114,
+      "points_max": 7465,
+      "native_hw": [
+        4096,
+        3120
+      ],
+      "max_tokens": 8192,
+      "max_points": 32768
+    }
+  ]
+}

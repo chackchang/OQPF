@@ -8,7 +8,7 @@ python utils/point_rgb_transpose.py --test \
 # 2. 看 alignment_test.json / 终端 verdict
 #    如果 matrix success=True，用 calib.npz 离线生成训练样本：
 
-python scripts/build_aligned_sample.py \
+python utils/tools/build_aligned_sample.py \
   --points "...remaining.txt" --labels "...remaining.txt" --label-column 6 \
   --rgb "...SaveImage.png" --labelme "...SaveImage.json" \
   --calib alignment_test/calib.npz \

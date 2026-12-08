@@ -102,7 +102,7 @@ C2 = 凹陷，C4 = 未熔合；文件名中的 `area` 是该 GT/预测连通域�
 ## 8. 复现
 
 ```bash
-python scripts/ablation_ppt_assets.py \
+python utils/tools/ablation_ppt_assets.py \
   --checkpoint checkpoints/oqpf_v4_focal_tversky/best_defect.pt \
   --out-dir reports/ablation_ppt_assets --seed 0
 ```

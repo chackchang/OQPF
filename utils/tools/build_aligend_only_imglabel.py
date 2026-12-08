@@ -1,34 +1,22 @@
-"""Build a native-resolution aligned sample from a raw RGB frame + point cloud.
+"""Build one native-resolution sample from RGB + point cloud + LabelMe only.
 
-No image resizing is performed.  The RGB frame keeps its original
-``(H, W)`` resolution and the point cloud is projected into the same native
-pixel coordinates through the cached official calibration
-(``VzNL_GetRGBCalibParamDirect`` K/M + ``ppMapData``).
+The 2D LabelMe JSON is the single annotation source:
 
-Outputs::
+* ``label.png`` is rendered directly from LabelMe at native resolution;
+* every projected 3D point gets its class by sampling ``label.png`` at its
+  pixel coordinate (points outside polygons become background 0);
+* RoI tokens are driven entirely by ``label.png`` (no per-point label input,
+  no ``img_label.png`` / ``pt_label.png`` side files).
 
-    <out-dir>/
-        rgb.png          original resolution RGB
-        img_label.png    labelme polygons at original resolution
-        pt_label.png     point-cloud labels splatted at original resolution
-        label.png        merged (point labels win; image-only classes copied)
-        points.npz       sparse xyz / uv / label / point_token
-        roi.npz          8x8 patch RoI coordinates and per-modality masks
-        meta.json        resolution, patch size, dilation, counts
+Example::
 
-Class ids and source mappings come from ``configs/classes.yaml``.
-
-Offline example::
-
-    python scripts/build_aligned_sample.py \
-        --points "data/第二块板，1/2026-11-12-15-46-33_RTPointCloud.remaining.txt" \
-        --labels "data/第二块板，1/2026-11-12-15-46-33_RTPointCloud.remaining.txt" \
-        --label-column 6 \
-        --rgb "data/第二块板，1/2026-11-12-15-46-46_SaveImage.png" \
-        --labelme "data/第二块板，1/2026-11-12-15-46-46_SaveImage.json" \
+    python utils/tools/build_aligend_only_imglabel.py \
+        --points data/frame/points.pcd \
+        --rgb data/frame/rgb.png \
+        --labelme data/frame/labelme.json \
         --calib alignment_test/calib.npz \
         --calib-map alignment_test/calib_map.npy \
-        --out-dir datasets/waam_official/train/frame_0001
+        --out-dir datasets/waam_official/train/frame_0022
 """
 
 from __future__ import annotations
@@ -39,7 +27,8 @@ import sys
 import warnings
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "utils"))
 
 import numpy as np
 from PIL import Image
@@ -50,22 +39,23 @@ from dataset.native_roi import build_instance_roi, build_roi, patch_grid_shape
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="Build one native-resolution WAAM sample")
+    p = argparse.ArgumentParser(
+        description="Build one LabelMe-only native-resolution sample"
+    )
     p.add_argument("--points", required=True,
-                   help="point cloud: .pcd, .ply, or .txt (X Y Z R G B Class)")
-    p.add_argument("--labels", default="",
-                   help="per-point labels (.npy or .txt). Defaults to --points "
-                        "when it already contains a classification column")
-    p.add_argument("--label-column", default=6, type=int,
-                   help="0-based column of the classification field in a .txt")
+                   help="raw point cloud: .pcd / .ply / .txt / .npy (XYZ only)")
     p.add_argument("--rgb", required=True, help="RGB image of the same frame")
-    p.add_argument("--labelme", default="",
-                   help="optional labelme JSON with class polygons/circles")
+    p.add_argument("--labelme", required=True,
+                   help="LabelMe JSON with class polygons/circles")
     p.add_argument("--out-dir", required=True)
     p.add_argument("--patch-size", default=8, type=int,
                    help="native patch size; must be 8 for DINO ViT-B/8")
-    p.add_argument("--roi-dilate", default=2, type=int,
-                   help="dilate the annotation RoI by N patches for context")
+    p.add_argument("--roi-dilate", default=2.0, type=float,
+                   help="expand the annotation RoI by N patches; the "
+                        "fractional part (e.g. 0.5 = 4 px) is applied at "
+                        "pixel resolution.  Default 2.0 matches the "
+                        "context used when the best.pt checkpoints were "
+                        "trained")
     p.add_argument("--roi-class", default=1, type=int,
                    help="primary class id (bead) used to seed per-instance ROIs")
     p.add_argument("--classes", default=str(CLASSES_PATH),
@@ -80,60 +70,25 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
-def load_points(path: Path) -> tuple[np.ndarray, np.ndarray | None]:
-    """Return ``(points[N,3], raw_rows or None)``."""
+def load_points(path: Path) -> np.ndarray:
+    """Load XYZ points only; any classification column is ignored."""
     suffix = path.suffix.lower()
     if suffix in {".pcd", ".ply"}:
-        sys.path.insert(0, str(Path(__file__).resolve().parent))
         from point_rgb_transpose import read_pointcloud
 
         points, _, _ = read_pointcloud(path)
-        return points, None
+        return np.asarray(points, dtype=np.float64).reshape(-1, 3)
     if suffix in {".txt", ".xyz"}:
         first = path.open("r", encoding="utf-8", errors="ignore").readline()
         skip = 1 if first.lstrip().startswith("//") else 0
         raw = np.loadtxt(str(path), skiprows=skip)
-        if raw.ndim == 1:
-            raw = raw[None, :]
-        return raw[:, :3], raw
+        raw = raw[None, :] if raw.ndim == 1 else raw
+        return np.asarray(raw[:, :3], dtype=np.float64)
     if suffix == ".npy":
         arr = np.load(path)
-        if arr.ndim == 1:
-            arr = arr[None, :]
-        return arr[:, :3], None
+        arr = arr[None, :] if arr.ndim == 1 else arr
+        return np.asarray(arr[:, :3], dtype=np.float64)
     raise ValueError(f"unsupported point cloud format: {path.suffix}")
-
-
-def load_sources(args) -> tuple[np.ndarray, np.ndarray]:
-    points, raw = load_points(Path(args.points))
-
-    if args.labels:
-        label_path = Path(args.labels)
-        if label_path.suffix == ".npy":
-            src = np.load(label_path).reshape(-1)
-        else:
-            table = np.loadtxt(str(label_path), skiprows=1)
-            if table.ndim == 1:
-                table = table[None, :]
-            if table.shape[0] != points.shape[0]:
-                raise ValueError(
-                    f"label file has {table.shape[0]} rows, points has "
-                    f"{points.shape[0]}"
-                )
-            src = table[:, args.label_column]
-    elif raw is not None and raw.shape[1] > args.label_column:
-        src = raw[:, args.label_column]
-    else:
-        raise ValueError(
-            "no per-point labels found: pass --labels or a point file with a "
-            "classification column"
-        )
-
-    if src.shape[0] != points.shape[0]:
-        raise ValueError(
-            f"points ({points.shape[0]}) and labels ({src.shape[0]}) differ"
-        )
-    return points, src
 
 
 def project_points(args, points: np.ndarray, width: int, height: int):
@@ -141,7 +96,6 @@ def project_points(args, points: np.ndarray, width: int, height: int):
     if args.calib:
         if not args.calib_map:
             raise ValueError("--calib-map is required together with --calib")
-        sys.path.insert(0, str(Path(__file__).resolve().parent))
         from point_rgb_transpose import (
             load_calib,
             project_3d_to_rgb_with_map,
@@ -168,65 +122,18 @@ def project_points(args, points: np.ndarray, width: int, height: int):
     return uv, in_image, "SDK 3D->2D"
 
 
-def rasterise_point_labels(
-    uv: np.ndarray,
-    labels: np.ndarray,
-    width: int,
-    height: int,
-    cfg,
+def sample_labels_from_image(
+    label: np.ndarray, uv: np.ndarray, width: int, height: int
 ) -> np.ndarray:
-    """Splat per-point class ids at native pixel resolution."""
-    label_map = np.zeros(height * width, dtype=np.uint8)
+    """Assign each projected point the class at its floor(uv) pixel."""
+    labels = np.zeros(len(uv), dtype=np.uint8)
+    if len(uv) == 0:
+        return labels
     u = np.floor(uv[:, 0]).astype(np.int64)
     v = np.floor(uv[:, 1]).astype(np.int64)
     inside = (u >= 0) & (u < width) & (v >= 0) & (v < height)
-    pix = v * width + u
-
-    for cdef in cfg.sorted_by_priority():
-        if cdef.id == 0:
-            continue
-        sel = inside & (labels == cdef.id)
-        if bool(sel.any()):
-            label_map[pix[sel]] = cdef.id
-    return label_map.reshape(height, width)
-
-
-def merge_labels(pt_label: np.ndarray, img_label: np.ndarray) -> np.ndarray:
-    """Union label: dense image polygons + fine point labels on top.
-
-    Image polygons are the dense base.  Point-labelled foreground overwrites
-    that base (so fine defects survive), and point-only classes (classes with
-    no image polygon at all) get a 3x3 dilation to avoid single-pixel GT.
-    """
-    label = img_label.copy()
-
-    point_fg = pt_label > 0
-    label[point_fg] = pt_label[point_fg]
-
-    image_classes = np.unique(img_label)
-    point_classes = np.unique(pt_label[point_fg])
-    point_only = [int(c) for c in point_classes if int(c) not in image_classes]
-    if point_only:
-        import cv2
-
-        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
-        for cid in point_only:
-            mask = (pt_label == cid).astype(np.uint8)
-            mask = cv2.dilate(mask, kernel, iterations=1)
-            label[mask > 0] = cid
-    return label
-
-
-def warn_unknown_point_values(src: np.ndarray, cfg) -> None:
-    known = np.array(sorted(cfg.point_value_map), dtype=np.float64)
-    values = np.unique(np.asarray(src, dtype=np.float64))
-    unknown = [float(v) for v in values if not np.isclose(v, known).any()]
-    if unknown:
-        warnings.warn(
-            f"point Classification values not in point_value_map are mapped "
-            f"to background 0: {unknown}",
-            RuntimeWarning,
-        )
+    labels[inside] = label[v[inside], u[inside]].astype(np.uint8)
+    return labels
 
 
 def main() -> None:
@@ -245,47 +152,39 @@ def main() -> None:
             RuntimeWarning,
         )
 
-    points, src = load_sources(args)
-    warn_unknown_point_values(src, cfg)
-    point_labels = cfg.map_point_values(src)
+    points = load_points(Path(args.points))
+
+    # LabelMe is the only annotation source: render the dense label image.
+    label = render_labelme(
+        args.labelme, width, height, (width, height), cfg
+    ).astype(np.uint8)
+    Image.fromarray(label, mode="L").save(out_dir / "label.png")
+    rgb.save(out_dir / "rgb.png")
 
     uv, in_image, mode = project_points(args, points, width, height)
     keep = np.isfinite(uv[:, 0]) & np.isfinite(uv[:, 1]) & in_image
     points_v = points[keep]
     uv_v = uv[keep]
-    labels_v = point_labels[keep]
+    labels_v = sample_labels_from_image(label, uv_v, width, height)
 
-    rgb.save(out_dir / "rgb.png")
-
-    if args.labelme:
-        img_label = render_labelme(
-            args.labelme, width, height, (width, height), cfg
-        )
-    else:
-        img_label = np.zeros((height, width), dtype=np.uint8)
-    Image.fromarray(img_label, mode="L").save(out_dir / "img_label.png")
-
-    pt_label = rasterise_point_labels(
-        uv_v, labels_v, width, height, cfg
-    )
-    Image.fromarray(pt_label, mode="L").save(out_dir / "pt_label.png")
-
-    label = merge_labels(pt_label, img_label)
-    Image.fromarray(label, mode="L").save(out_dir / "label.png")
-
+    # RoI geometry is determined by label.png only; point labels are used for
+    # the point-wise loss but do not expand the token grid.  Pass an all-zero
+    # point-label array (not None: point_patch_mask treats None as "all points
+    # are valid", which would make the ROI cover the whole cloud).
+    empty_point_labels = np.zeros(len(uv_v), dtype=np.uint8)
     roi = build_roi(
-        img_label,
+        label,
         uv_v,
-        labels_v,
+        empty_point_labels,
         height,
         width,
         patch_size=args.patch_size,
         dilate=args.roi_dilate,
     )
     rois = build_instance_roi(
-        img_label,
+        label,
         uv_v,
-        labels_v,
+        empty_point_labels,
         height,
         width,
         patch_size=args.patch_size,
@@ -293,6 +192,7 @@ def main() -> None:
         primary_class=args.roi_class,
     )
     coords = roi["coords"]
+
     np.savez_compressed(
         out_dir / "points.npz",
         xyz=points_v.astype(np.float32),
@@ -310,7 +210,7 @@ def main() -> None:
         pt_token_valid=roi["pt_token_valid"],
         patch_size=np.int32(args.patch_size),
         grid=np.asarray([gy, gx], dtype=np.int32),
-        roi_dilate=np.int32(args.roi_dilate),
+        roi_dilate=np.float32(args.roi_dilate),
     )
     np.savez_compressed(
         out_dir / "rois.npz",
@@ -322,7 +222,7 @@ def main() -> None:
         pt_token_valid=rois["pt_token_valid"],
         patch_size=np.int32(args.patch_size),
         grid=np.asarray([gy, gx], dtype=np.int32),
-        roi_dilate=np.int32(args.roi_dilate),
+        roi_dilate=np.float32(args.roi_dilate),
         roi_class=np.int32(args.roi_class),
     )
 

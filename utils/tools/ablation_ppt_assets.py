@@ -5,7 +5,7 @@ splits, applies the class-aware post-processing, and writes metrics, full-frame
 and RoI-zoom comparison images, and PPT-ready charts.
 
 Example:
-    python tmp/ablation_ppt_assets.py \
+    python utils/tools/ablation_ppt_assets.py \
         --checkpoint checkpoints/oqpf_v4_focal_tversky/best_defect.pt \
         --out-dir reports/ablation_ppt_assets --seed 0
 """
@@ -22,8 +22,10 @@ import torch
 from PIL import Image, ImageDraw, ImageFont
 from torch.utils.data import DataLoader
 
-sys.path.insert(0, ".")
-sys.path.insert(0, "scripts")
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import matplotlib
 matplotlib.use("Agg")

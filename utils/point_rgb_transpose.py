@@ -34,7 +34,7 @@ Online (device in use)::
 
 Offline::
 
-    python scripts/build_aligned_sample.py ... \\
+    python utils/tools/build_aligned_sample.py ... \\
         --calib calib.npz --calib-map calib_map.npy ...
 """
 

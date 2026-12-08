@@ -1,7 +1,7 @@
 # Single source of truth for label classes.
 #
 # Used by:
-#   scripts/build_aligned_sample.py
+#   utils/tools/build_aligned_sample.py
 #   utils/point_rgb_transpose.py
 #   utils/visualize_label.py
 #   scripts/make_debug_sample.py

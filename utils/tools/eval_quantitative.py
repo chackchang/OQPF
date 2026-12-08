@@ -11,7 +11,7 @@ Reports, on the validation split and an optional test board:
 
 Example
 -------
-    python scripts/eval_quantitative.py \
+    python utils/tools/eval_quantitative.py \
         --checkpoint checkpoints/oqpf_pure_dual_generalize/best.pt \
         --val-root datasets/waam_r8 --val-split val \
         --test-root datasets/test_20261203 --test-split "" \
@@ -27,8 +27,8 @@ import sys
 import time
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 
 import cv2
 import numpy as np

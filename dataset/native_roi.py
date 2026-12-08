@@ -6,7 +6,7 @@ All coordinates are in the original RGB frame:
     Gx = W // p, Gy = H // p
     patch (gy, gx) covers pixels [gy*p:(gy+1)*p, gx*p:(gx+1)*p]
 
-The functions here are shared by ``scripts/build_aligned_sample.py`` and the
+The functions here are shared by ``utils/tools/build_aligned_sample.py`` and the
 native dataset so the two cannot drift apart.
 """
 
