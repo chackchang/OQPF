@@ -12,6 +12,10 @@ U-Net with deterministic point-quality gating and a global boundary-style CVAE.
 
 <p align="center"><em>Figure 1. Quality-guided dual-stream U-Net for native-resolution RGB–point-cloud defect segmentation.</em></p>
 
+> Default configuration: `use_pt_feat=false`, `use_style=false`. Pass
+> `--use-pt-feat` / `--use-style` to restore the v4 point-feature skip and
+> Style-CVAE components.
+
 1. **RoI alignment**
    - `rgb_patches` are folded into a native `1x` RoI image.
    - DINO tokens are scattered into a `1/8x` semantic grid.

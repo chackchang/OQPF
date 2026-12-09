@@ -35,8 +35,8 @@ finetune_point_blocks: 6
 finetune_point_stem: true
 
 # global style CVAE ----------------------------------------------------------
-use_style: true
-use_pt_feat: true
+use_style: false
+use_pt_feat: false
 style_dim: 32
 w_kl_style: 0.005
 style_kl_warmup: 5

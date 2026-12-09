@@ -127,11 +127,11 @@ def build_parser() -> argparse.ArgumentParser:
                    help="also train the mini-PointNet encoder and positional embedding")
     # fusion
     p.add_argument("--use-style", action=argparse.BooleanOptionalAction,
-                   default=True,
+                   default=False,
                    help="enable the global boundary-style CVAE; --no-use-style "
                         "uses a zero latent and skips style KL")
     p.add_argument("--use-pt-feat", action=argparse.BooleanOptionalAction,
-                   default=True,
+                   default=False,
                    help="keep the Point-MAE pt_feat skip connection in the "
                         "point head; --no-use-pt-feat removes it")
     p.add_argument("--style-dim", default=32, type=int,

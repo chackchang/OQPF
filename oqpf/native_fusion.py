@@ -293,7 +293,7 @@ class PureDualUNet(nn.Module):
         self, rgb_dim: int = 768, pt_dim: int = 1152, num_classes: int = 5,
         patch_size: int = 8, style_dim: int = 32, c1: int = 32,
         c2: int = 64, c4: int = 128, c8: int = 256,
-        use_style: bool = True, use_pt_feat: bool = True,
+        use_style: bool = False, use_pt_feat: bool = False,
     ):
         super().__init__()
         self.patch_size = int(patch_size)

@@ -47,12 +47,14 @@ LEGEND = ["bead", "depression", "spatter", "LOF"]
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--checkpoint",
-                   default="checkpoints/no_style_20261209_093224/best_defect.pt")
+                   default="checkpoints/no-ptfeat_and_no-style/best_defect.pt")
     p.add_argument("--args-json",
-                   default="checkpoints/no_style_20261209_093224/args.json")
+                   default="checkpoints/no-ptfeat_and_no-style/args.json")
     p.add_argument("--data-root", default="datasets/waam_r8")
     p.add_argument("--split", default="val")
     p.add_argument("--skip-frames", nargs="*", default=["frame_0019"])
+    p.add_argument("--frames", nargs="*", default=None,
+                   help="explicit frame list; overrides --skip-frames")
     p.add_argument("--out-dir", default="reports/readme_val_summary")
     p.add_argument("--panel", default=360, type=int)
     p.add_argument("--device", default="cuda")
@@ -294,10 +296,14 @@ def main() -> None:
     for idx, (sample, _rid) in enumerate(dataset.items):
         by_frame.setdefault(sample.name, []).append(idx)
 
-    frames = [
-        p.name for p in dataset.samples
-        if p.name not in set(args.skip_frames) and p.name in by_frame
-    ]
+    if args.frames:
+        wanted = set(args.frames)
+        frames = [p.name for p in dataset.samples if p.name in wanted and p.name in by_frame]
+    else:
+        frames = [
+            p.name for p in dataset.samples
+            if p.name not in set(args.skip_frames) and p.name in by_frame
+        ]
     if not frames:
         raise SystemExit("no validation frames selected")
 

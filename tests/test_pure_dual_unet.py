@@ -22,6 +22,7 @@ class PureDualUNetTest(unittest.TestCase):
         self.model = PureDualUNet(
             num_classes=self.c, patch_size=self.p, style_dim=8,
             c1=8, c2=16, c4=32, c8=32,
+            use_style=True, use_pt_feat=True,
         )
         self.coords = torch.tensor(
             [[[i, j] for i in range(4) for j in range(4)]],
