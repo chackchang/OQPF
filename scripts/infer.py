@@ -90,6 +90,12 @@ def build_parser() -> argparse.ArgumentParser:
                         "'2:320,3:80,4:100'; empty string disables")
     p.add_argument("--num-samples", default=4, type=int,
                    help="prior style samples per ROI (MC uncertainty)")
+    p.add_argument("--use-pt-feat", action=argparse.BooleanOptionalAction,
+                   default=None,
+                   help="override checkpoint pt_feat skip setting")
+    p.add_argument("--use-style", action=argparse.BooleanOptionalAction,
+                   default=None,
+                   help="override checkpoint Style-CVAE setting")
     p.add_argument("--seed", default=-1, type=int,
                    help="random seed for style sampling; negative disables")
     p.add_argument("--out-yolo-vis", default="", type=str,
@@ -701,6 +707,10 @@ def main() -> None:
             f"output head"
         )
     model_args.device = cli.device
+    if cli.use_pt_feat is not None:
+        model_args.use_pt_feat = bool(cli.use_pt_feat)
+    if cli.use_style is not None:
+        model_args.use_style = bool(cli.use_style)
 
     meta_path = sample_dir / "meta.json"
     if meta_path.is_file():

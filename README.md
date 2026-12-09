@@ -43,6 +43,30 @@ U-Net with deterministic point-quality gating and a global boundary-style CVAE.
    - `loss_quality`: point-quality supervision.
    - `loss_kl_style`: posterior-to-prior style KL.
 
+## Qualitative Results
+
+Validation predictions from the no-style ablation checkpoint on held-out WAAM
+frames. Colors: bead (gray), depression (red), spatter (blue), lack-of-fusion
+(yellow).
+
+### PT-Head
+
+<p align="center">
+  <img src="docs/assets/pthead_summary.jpg" alt="Point-head validation predictions" width="100%">
+</p>
+
+Point-head predictions are projected onto the native RGB frame at each point's
+UV coordinate. Columns: RGB, GT Mask, Pred Mask, PT-Head prediction.
+
+### RGB-Head
+
+<p align="center">
+  <img src="docs/assets/rgbhead_summary.jpg" alt="RGB-head validation predictions" width="100%">
+</p>
+
+Dense RGB-head prediction overlaid on the native RGB frame. Columns: RGB,
+GT Mask, Pred Mask, RGB-Head prediction.
+
 ## Layout
 
 ```
