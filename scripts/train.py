@@ -130,6 +130,10 @@ def build_parser() -> argparse.ArgumentParser:
                    default=True,
                    help="enable the global boundary-style CVAE; --no-use-style "
                         "uses a zero latent and skips style KL")
+    p.add_argument("--use-pt-feat", action=argparse.BooleanOptionalAction,
+                   default=True,
+                   help="keep the Point-MAE pt_feat skip connection in the "
+                        "point head; --no-use-pt-feat removes it")
     p.add_argument("--style-dim", default=32, type=int,
                    help="global boundary-style CVAE latent dimension")
     p.add_argument("--w-kl-style", default=0.005, type=float,
@@ -476,6 +480,7 @@ def build_components_native(args, device, meta):
         patch_size=args.patch_size,
         style_dim=getattr(args, "style_dim", 32),
         use_style=bool(getattr(args, "use_style", True)),
+        use_pt_feat=bool(getattr(args, "use_pt_feat", True)),
     ).to(device)
     criterion = PureDualUNetLoss(
         w_seg=args.w_seg,

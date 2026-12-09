@@ -293,13 +293,14 @@ class PureDualUNet(nn.Module):
         self, rgb_dim: int = 768, pt_dim: int = 1152, num_classes: int = 5,
         patch_size: int = 8, style_dim: int = 32, c1: int = 32,
         c2: int = 64, c4: int = 128, c8: int = 256,
-        use_style: bool = True,
+        use_style: bool = True, use_pt_feat: bool = True,
     ):
         super().__init__()
         self.patch_size = int(patch_size)
         self.num_classes = int(num_classes)
         self.style_dim = int(style_dim)
         self.use_style = bool(use_style)
+        self.use_pt_feat = bool(use_pt_feat)
         self.c1, self.c2, self.c4, self.c8 = c1, c2, c4, c8
         self.rgb_encoder = nn.Module()
         self.rgb_encoder.e1 = _ResidualEncoderBlock(3, c1, stride=1)
@@ -335,8 +336,15 @@ class PureDualUNet(nn.Module):
         self.pt_geom_proj = nn.Sequential(
             nn.Linear(10, 64), nn.LayerNorm(64), nn.GELU()
         )
+        self.pt_point_proj = (
+            nn.Sequential(
+                nn.Linear(pt_dim, 256), nn.LayerNorm(256), nn.GELU()
+            )
+            if self.use_pt_feat else None
+        )
+        pt_fuse_in = 32 + 64 + (256 if self.use_pt_feat else 0)
         self.pt_fuse = nn.Sequential(
-            nn.Linear(32 + 64, 256),
+            nn.Linear(pt_fuse_in, 256),
             nn.LayerNorm(256), nn.GELU(),
         )
         self.pt_fp = PointFeaturePropagation(256, k=8, hidden=256)
@@ -645,6 +653,11 @@ class PureDualUNet(nn.Module):
                 norm_y = 2.0 * (uv[:, 1] - off_y) / max(h_roi, 1) - 1.0
                 grid = torch.stack([norm_x, norm_y], dim=-1).view(1, -1, 1, 2)
                 point_logits = []
+                pt_feat = None
+                if self.use_pt_feat and point_feat is not None:
+                    pt_feat = self.pt_point_proj(
+                        point_feat[i][0].transpose(0, 1)
+                    )
                 geom_feat = self.pt_geom_proj(geom)
                 for kk in range(k_style):
                     hr = hr_list[i][kk]
@@ -652,9 +665,17 @@ class PureDualUNet(nn.Module):
                         hr.unsqueeze(0), grid, mode="bilinear",
                         padding_mode="border", align_corners=False,
                     ).squeeze(-1).transpose(1, 2)[0]
-                    feat = self.pt_fuse(torch.cat(
-                        [sampled, geom_feat], dim=-1
-                    ))
+                    if self.use_pt_feat:
+                        pt_feat_i = (
+                            sampled.new_zeros((sampled.shape[0], 256))
+                            if pt_feat is None else pt_feat
+                        )
+                        fused = torch.cat(
+                            [sampled, pt_feat_i, geom_feat], dim=-1
+                        )
+                    else:
+                        fused = torch.cat([sampled, geom_feat], dim=-1)
+                    feat = self.pt_fuse(fused)
                     if point_xyz is not None:
                         feat = self.pt_fp(
                             point_xyz[i],
