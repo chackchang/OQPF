@@ -126,6 +126,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--finetune-point-stem", action=argparse.BooleanOptionalAction, default=True,
                    help="also train the mini-PointNet encoder and positional embedding")
     # fusion
+    p.add_argument("--use-style", action=argparse.BooleanOptionalAction,
+                   default=True,
+                   help="enable the global boundary-style CVAE; --no-use-style "
+                        "uses a zero latent and skips style KL")
     p.add_argument("--style-dim", default=32, type=int,
                    help="global boundary-style CVAE latent dimension")
     p.add_argument("--w-kl-style", default=0.005, type=float,
@@ -471,6 +475,7 @@ def build_components_native(args, device, meta):
         num_classes=args.num_classes,
         patch_size=args.patch_size,
         style_dim=getattr(args, "style_dim", 32),
+        use_style=bool(getattr(args, "use_style", True)),
     ).to(device)
     criterion = PureDualUNetLoss(
         w_seg=args.w_seg,

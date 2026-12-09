@@ -293,11 +293,13 @@ class PureDualUNet(nn.Module):
         self, rgb_dim: int = 768, pt_dim: int = 1152, num_classes: int = 5,
         patch_size: int = 8, style_dim: int = 32, c1: int = 32,
         c2: int = 64, c4: int = 128, c8: int = 256,
+        use_style: bool = True,
     ):
         super().__init__()
         self.patch_size = int(patch_size)
         self.num_classes = int(num_classes)
         self.style_dim = int(style_dim)
+        self.use_style = bool(use_style)
         self.c1, self.c2, self.c4, self.c8 = c1, c2, c4, c8
         self.rgb_encoder = nn.Module()
         self.rgb_encoder.e1 = _ResidualEncoderBlock(3, c1, stride=1)
@@ -318,8 +320,11 @@ class PureDualUNet(nn.Module):
             nn.Conv2d(2 * c4, 2 * c4, 1),
             nn.Conv2d(2 * c8, 2 * c8, 1),
         ])
-        self.style_cvae = GlobalBoundaryStyleCVAE(
-            2 * c8, num_classes, style_dim=style_dim
+        self.style_cvae = (
+            GlobalBoundaryStyleCVAE(
+                2 * c8, num_classes, style_dim=style_dim
+            )
+            if self.use_style else None
         )
         self.bottleneck_aspp = BottleneckASPP(2 * c8, 128)
         self.decoder = StyleModulatedUNetDecoder(c1, c2, c4, c8, style_dim)
@@ -554,34 +559,37 @@ class PureDualUNet(nn.Module):
                     "fused": f8[:, rel[:, 0], rel[:, 1]].transpose(0, 1),
                 })
 
-            style_labels = roi_labels
-            if style_labels is None and img_labels is not None:
-                style_labels = self._dense_labels(
-                    img_labels[i][valid], coords, y0, x0, y1, x1
-                ).unsqueeze(0)
-            style = self.style_cvae(
-                f8.unsqueeze(0),
-                roi_labels=style_labels if self.training else None,
-            )
-            if style_out is None:
-                style_out = style
-            if self.training and style["mu_post"] is not None:
-                if torch.rand(1).item() < 0.5:
-                    z = self.style_cvae.reparameterize(
-                        style["mu_post"], style["logvar_post"]
-                    ).unsqueeze(1)
+            if self.use_style:
+                style_labels = roi_labels
+                if style_labels is None and img_labels is not None:
+                    style_labels = self._dense_labels(
+                        img_labels[i][valid], coords, y0, x0, y1, x1
+                    ).unsqueeze(0)
+                style = self.style_cvae(
+                    f8.unsqueeze(0),
+                    roi_labels=style_labels if self.training else None,
+                )
+                if style_out is None:
+                    style_out = style
+                if self.training and style["mu_post"] is not None:
+                    if torch.rand(1).item() < 0.5:
+                        z = self.style_cvae.reparameterize(
+                            style["mu_post"], style["logvar_post"]
+                        ).unsqueeze(1)
+                    else:
+                        z = self.style_cvae.reparameterize(
+                            style["mu_prior"], style["logvar_prior"]
+                        ).unsqueeze(1)
                 else:
-                    z = self.style_cvae.reparameterize(
-                        style["mu_prior"], style["logvar_prior"]
-                    ).unsqueeze(1)
+                    k = max(1, int(num_samples))
+                    if k <= 1:
+                        z = style["mu_prior"].unsqueeze(1)
+                    else:
+                        z = self.style_cvae.sample_prior(
+                            style["mu_prior"], style["logvar_prior"], k
+                        )
             else:
-                k = max(1, int(num_samples))
-                if k <= 1:
-                    z = style["mu_prior"].unsqueeze(1)
-                else:
-                    z = self.style_cvae.sample_prior(
-                        style["mu_prior"], style["logvar_prior"], k
-                    )
+                z = f8.new_zeros((1, 1, self.style_dim))
             hr = self.decoder(
                 f8.unsqueeze(0), f4.unsqueeze(0), f2.unsqueeze(0),
                 f1.unsqueeze(0), z,
@@ -607,9 +615,9 @@ class PureDualUNet(nn.Module):
         out_h = max(x.shape[-2] for x in logits_list)
         out_w = max(x.shape[-1] for x in logits_list)
         img_logits = rgb_tokens.new_zeros((b, self.num_classes, out_h, out_w))
+        k_mc = 1 if (self.training or not self.use_style) else int(num_samples)
         img_probs_mc = rgb_tokens.new_zeros(
-            (b, int(num_samples) if not self.training else 1,
-             self.num_classes, out_h, out_w)
+            (b, k_mc, self.num_classes, out_h, out_w)
         )
         img_uncertainty = rgb_tokens.new_zeros((b, 1, out_h, out_w))
         boxes_t = torch.as_tensor(boxes, dtype=torch.long, device=device)
