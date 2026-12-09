@@ -6,6 +6,12 @@ U-Net with deterministic point-quality gating and a global boundary-style CVAE.
 
 ## Architecture
 
+<p align="center">
+  <img src="docs/assets/unet.jpg" alt="OQ-PF model architecture" width="100%">
+</p>
+
+<p align="center"><em>Figure 1. Quality-guided dual-stream U-Net for native-resolution RGB–point-cloud defect segmentation.</em></p>
+
 1. **RoI alignment**
    - `rgb_patches` are folded into a native `1x` RoI image.
    - DINO tokens are scattered into a `1/8x` semantic grid.
