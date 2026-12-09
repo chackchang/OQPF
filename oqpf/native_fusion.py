@@ -327,14 +327,11 @@ class PureDualUNet(nn.Module):
         self.quality_head = nn.Sequential(
             nn.Linear(pt_dim + 20, 128), nn.GELU(), nn.Linear(128, 1)
         )
-        self.pt_point_proj = nn.Sequential(
-            nn.Linear(pt_dim, 256), nn.LayerNorm(256), nn.GELU()
-        )
         self.pt_geom_proj = nn.Sequential(
             nn.Linear(10, 64), nn.LayerNorm(64), nn.GELU()
         )
         self.pt_fuse = nn.Sequential(
-            nn.Linear(32 + 256 + 64, 256),
+            nn.Linear(32 + 64, 256),
             nn.LayerNorm(256), nn.GELU(),
         )
         self.pt_fp = PointFeaturePropagation(256, k=8, hidden=256)
@@ -640,11 +637,6 @@ class PureDualUNet(nn.Module):
                 norm_y = 2.0 * (uv[:, 1] - off_y) / max(h_roi, 1) - 1.0
                 grid = torch.stack([norm_x, norm_y], dim=-1).view(1, -1, 1, 2)
                 point_logits = []
-                pt_feat = None
-                if point_feat is not None:
-                    pt_feat = self.pt_point_proj(
-                        point_feat[i][0].transpose(0, 1)
-                    )
                 geom_feat = self.pt_geom_proj(geom)
                 for kk in range(k_style):
                     hr = hr_list[i][kk]
@@ -652,14 +644,8 @@ class PureDualUNet(nn.Module):
                         hr.unsqueeze(0), grid, mode="bilinear",
                         padding_mode="border", align_corners=False,
                     ).squeeze(-1).transpose(1, 2)[0]
-                    if pt_feat is None:
-                        pt_feat_i = sampled.new_zeros(
-                            (sampled.shape[0], 256)
-                        )
-                    else:
-                        pt_feat_i = pt_feat
                     feat = self.pt_fuse(torch.cat(
-                        [sampled, pt_feat_i, geom_feat], dim=-1
+                        [sampled, geom_feat], dim=-1
                     ))
                     if point_xyz is not None:
                         feat = self.pt_fp(
