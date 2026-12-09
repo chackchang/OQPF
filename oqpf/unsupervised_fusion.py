@@ -22,6 +22,8 @@ encoders and per-point classification heads are intentionally removed.
 """
 from __future__ import annotations
 
+import copy
+
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -40,8 +42,12 @@ class UnsupPureDualUNet(nn.Module):
         self, rgb_dim: int = 768, pt_dim: int = 1152,
         patch_size: int = 8, style_dim: int = 32,
         c1: int = 32, c2: int = 64, c4: int = 128, c8: int = 256,
+        recon_mode: str = "feature",
     ):
         super().__init__()
+        if recon_mode not in ("pixel", "feature", "both"):
+            raise ValueError(f"unknown recon_mode: {recon_mode}")
+        self.recon_mode = str(recon_mode)
         self.patch_size = int(patch_size)
         self.style_dim = int(style_dim)
         self.c1, self.c2, self.c4, self.c8 = c1, c2, c4, c8
@@ -52,6 +58,23 @@ class UnsupPureDualUNet(nn.Module):
         self.rgb_encoder.e4 = _ResidualEncoderBlock(c2, c4, stride=2)
         self.rgb_encoder.e8 = _ResidualEncoderBlock(c4, c8, stride=2)
         self.pt_encoder = PointUNetEncoder(11, c1, c2, c4, c8)
+
+        # Frozen clean-RGB target encoder for the texture-restoration head.
+        self.frozen_tex_encoder = copy.deepcopy(self.rgb_encoder.e1)
+        for param in self.frozen_tex_encoder.parameters():
+            param.requires_grad = False
+        self.frozen_tex_encoder.eval()
+
+        # Fixed orthogonal projections keep the semantic target label-free and
+        # prevent the target from being pulled by the trainable token projectors.
+        self.register_buffer(
+            "sem_rgb_proj", self._frozen_proj(rgb_dim, c8, seed=11),
+            persistent=False,
+        )
+        self.register_buffer(
+            "sem_pt_proj", self._frozen_proj(pt_dim, c8, seed=23),
+            persistent=False,
+        )
 
         self.rgb_token_proj = nn.Linear(rgb_dim, c8)
         self.pt_token_proj = nn.Linear(pt_dim, c8)
@@ -73,10 +96,19 @@ class UnsupPureDualUNet(nn.Module):
         )
         self.rgb_head = nn.Conv2d(32, 3, 3, padding=1)
         self.depth_head = nn.Conv2d(32, 1, 3, padding=1)
-        self.feat_head = nn.Conv2d(2 * c8, c8, 1)
+        self.geom_head = nn.Conv2d(32, 10, 1)
+        self.texture_head = nn.Conv2d(32, 32, 1)
+        self.sem_head = nn.Conv2d(2 * c8, c8, 1)
         self.quality_head = nn.Sequential(
             nn.Linear(pt_dim + 20, 128), nn.GELU(), nn.Linear(128, 1)
         )
+
+    @staticmethod
+    def _frozen_proj(in_dim: int, out_dim: int, seed: int) -> torch.Tensor:
+        gen = torch.Generator().manual_seed(int(seed))
+        mat = torch.randn(in_dim, out_dim, generator=gen)
+        q, _ = torch.linalg.qr(mat)
+        return q[:, :out_dim].contiguous()
 
     def quality_gate(self, qmap: torch.Tensor, level: int = 0) -> torch.Tensor:
         floor = torch.sigmoid(self.gate_floors[level])
@@ -138,15 +170,11 @@ class UnsupPureDualUNet(nn.Module):
         x1 = int(coords[:, 1].max()) + 1
         with torch.no_grad():
             rgb8 = self._token_grid(
-                self.rgb_token_proj(clean["rgb_tokens"][0][valid]),
+                clean["rgb_tokens"][0][valid] @ self.sem_rgb_proj,
                 coords, y0, x0, y1, x1,
             )
             pt8 = self._token_grid(
-                self.pt_token_proj(clean["pt_tokens"][0][valid]),
-                coords, y0, x0, y1, x1,
-            )
-            pt8 = pt8 + self._token_grid(
-                self.pt_geom_token_proj(clean["pt_geom_tokens"][0][valid]),
+                clean["pt_tokens"][0][valid] @ self.sem_pt_proj,
                 coords, y0, x0, y1, x1,
             )
         return (rgb8 + pt8).detach()
@@ -156,7 +184,8 @@ class UnsupPureDualUNet(nn.Module):
         token_has_point, grid_size, pt_geom_tokens=None, quality=None,
         r_p=None, rgb_patches=None, num_samples: int = 1,
         point_geom=None, point_uv=None, point_valid=None,
-        clean_tokens=None,
+        clean_tokens=None, clean_rgb_patches=None,
+        clean_point_geom=None, clean_point_uv=None, clean_point_valid=None,
     ):
         if rgb_tokens.shape[0] != 1:
             raise ValueError("UnsupPureDualUNet expects batch_size=1")
@@ -262,18 +291,53 @@ class UnsupPureDualUNet(nn.Module):
         logvar = logvar.clamp(-10.0, 10.0)
         kl = 0.5 * (mu.pow(2) + logvar.exp() - 1.0 - logvar).sum(-1).mean()
 
-        k = 1 if self.training else max(1, int(num_samples))
-        eps = torch.randn(
-            (1, k, self.style_dim), device=mu.device, dtype=mu.dtype
-        )
-        z = mu.unsqueeze(1) + (0.5 * logvar).exp().unsqueeze(1) * eps
+        # Deterministic style bottleneck: z = mu_prior, no random sampling.
+        z = mu.unsqueeze(1)
         hr = self.decoder(
             f8.unsqueeze(0), f4.unsqueeze(0), f2.unsqueeze(0),
             f1.unsqueeze(0), z,
-        )[0]                                      # [k, 32, H, W]
-        rgb_rec = self.rgb_head(hr)                # [k, 3, H, W]
-        depth_rec = self.depth_head(hr)            # [k, 1, H, W]
-        feat_rec = self.feat_head(f8.unsqueeze(0))  # [1, c8, h8, w8]
+        )[0]                                      # [1, 32, H, W]
+
+        geom_rec = self.geom_head(hr)[0]          # [10, H, W]
+        tex_rec = self.texture_head(hr)[0]        # [32, H, W]
+        sem_rec = self.sem_head(f8.unsqueeze(0))  # [1, c8, h8, w8]
+
+        geom_target = None
+        geom_valid = None
+        if clean_point_geom is not None and clean_point_uv is not None:
+            cpv = (
+                clean_point_valid[0].bool()
+                if clean_point_valid is not None else torch.ones(
+                    clean_point_uv[0].shape[0], dtype=torch.bool,
+                    device=clean_point_uv[0].device,
+                )
+            )
+            clean_pt_canvas = self._point_canvas(
+                clean_point_geom[0][0], clean_point_uv[0], cpv,
+                y0, x0, y1, x1,
+            )
+            geom_target = clean_pt_canvas[:10].detach()
+            geom_valid = clean_pt_canvas[10:11].detach()
+
+        tex_target = None
+        if clean_rgb_patches is not None:
+            clean_canvas = self._rgb_canvas(
+                clean_rgb_patches[0][valid], coords, y0, x0, y1, x1
+            )
+            self.frozen_tex_encoder.eval()
+            with torch.no_grad():
+                tex_target = self.frozen_tex_encoder(
+                    clean_canvas.unsqueeze(0)
+                )[0]
+
+        sem_target = self._target_features(
+            clean_tokens, patch_coords, token_mask, grid_size
+        ) if clean_tokens is not None else None
+
+        rgb_rec = depth_rec = None
+        if self.recon_mode in ("pixel", "both"):
+            rgb_rec = self.rgb_head(hr)            # [1, 3, H, W]
+            depth_rec = self.depth_head(hr)        # [1, 1, H, W]
 
         geom_tokens = (
             pt_geom_tokens if pt_geom_tokens is not None
@@ -282,21 +346,37 @@ class UnsupPureDualUNet(nn.Module):
         s_hat = self.quality_head(
             torch.cat([pt_tokens, geom_tokens], dim=-1)
         )
-        target = self._target_features(
-            clean_tokens, patch_coords, token_mask, grid_size
-        ) if clean_tokens is not None else None
 
         box = torch.tensor(
             [[y0, x0, y1 - y0, x1 - x0]],
             dtype=torch.long, device=rgb_tokens.device,
         )
         return {
-            "rgb_rec_mean": rgb_rec.mean(0, keepdim=True),
-            "rgb_rec_std": rgb_rec.std(0, keepdim=True, unbiased=False),
-            "depth_rec_mean": depth_rec.mean(0, keepdim=True),
-            "depth_rec_std": depth_rec.std(0, keepdim=True, unbiased=False),
-            "feat_rec": feat_rec,
-            "feat_target": target,
+            "rgb_rec_mean": (
+                rgb_rec.mean(0, keepdim=True) if rgb_rec is not None else None
+            ),
+            "rgb_rec_std": (
+                rgb_rec.std(0, keepdim=True, unbiased=False)
+                if rgb_rec is not None else None
+            ),
+            "depth_rec_mean": (
+                depth_rec.mean(0, keepdim=True) if depth_rec is not None else None
+            ),
+            "depth_rec_std": (
+                depth_rec.std(0, keepdim=True, unbiased=False)
+                if depth_rec is not None else None
+            ),
+            "rgb_rec_samples": rgb_rec,
+            "depth_rec_samples": depth_rec,
+            "geom_rec": geom_rec,
+            "geom_target": geom_target,
+            "geom_valid": geom_valid,
+            "tex_rec": tex_rec,
+            "tex_target": tex_target,
+            "sem_rec": sem_rec,
+            "sem_target": sem_target,
+            "feat_rec": sem_rec,
+            "feat_target": sem_target,
             "w1": w1.unsqueeze(0),
             "s_hat": s_hat,
             "s_P": quality,
@@ -304,6 +384,5 @@ class UnsupPureDualUNet(nn.Module):
             "token_has_point": token_has_point,
             "kl": kl,
             "box": box,
-            "rgb_rec_samples": rgb_rec,
-            "depth_rec_samples": depth_rec,
+            "z_style": z,
         }

@@ -1,7 +1,14 @@
-"""Evaluate the unsupervised reconstruction model on MVTec 3D-AD.
+"""Evaluate the unsupervised reconstruction model on MVTec 3D-AD / Eyecandies.
 
-Reports Image-AUROC, Pixel-AUROC and AUPRO (integration limit 0.3), and writes
-four-panel diagnostics to ``reports/unsup_recon/<class>/``.
+Feature mode uses:
+
+    e_geo = |geom_rec - clean_point_geometry|
+    e_tex = |tex_rec  - clean_texture_feature|
+    e_sem = 1 - cosine(sem_rec, clean_semantic_feature)
+    anom  = w1 * norm(e_geo) + norm(e_tex) + norm(e_sem)
+
+Normalization statistics are collected from a normal calibration split
+(default ``val``).  Reports I-AUROC, P-AUROC, AUPRO@0.3, AUPRO@1% and PRO@1%.
 """
 from __future__ import annotations
 
@@ -17,6 +24,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import torch
+import torch.nn.functional as F
 from PIL import Image
 from sklearn.metrics import roc_auc_score
 from torch.utils.data import DataLoader
@@ -45,11 +53,19 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--patch-size", default=8, type=int)
     p.add_argument("--max-tokens", default=8192, type=int)
     p.add_argument("--max-points", default=32768, type=int)
-    p.add_argument("--num-samples", default=4, type=int)
+    p.add_argument("--recon-mode", default="feature",
+                   choices=("pixel", "feature", "both"))
+    p.add_argument("--calib-split", default="val")
+    p.add_argument("--calib-samples", default=16, type=int)
+    p.add_argument("--calib-json", default="")
     p.add_argument("--limit-samples", default=0, type=int,
                    help="smoke: balanced subset across test defect types")
+    p.add_argument("--num-samples", default=1, type=int,
+                   help="kept for CLI compatibility; deterministic style uses k=1")
     p.add_argument("--device", default="cuda")
     p.add_argument("--seed", default=0, type=int)
+    p.add_argument("--remove-plane", action=argparse.BooleanOptionalAction,
+                   default=None)
     p.add_argument("--out-dir", default="reports/unsup_recon/rope")
     p.add_argument("--rgb-ckpt", default="checkpoints/dino_vitbase8_pretrain.pth")
     p.add_argument("--point-ckpt", default="checkpoints/pointmae_pretrain.pth")
@@ -103,6 +119,91 @@ def save_diagnostic(path: Path, rgb: np.ndarray, gt: np.ndarray,
     plt.close(fig)
 
 
+def make_dataset(args, split: str, limit: int = 0):
+    return MVTec3DUnsupDataset(
+        root=args.data_root, class_name=args.class_name, split=split,
+        patch_size=args.patch_size, out_hw=tuple(args.native_hw),
+        max_tokens=args.max_tokens, max_points=args.max_points,
+        train_mask=False, seed=args.seed, limit_samples=limit,
+        remove_plane=args.remove_plane,
+    )
+
+
+def make_loader(dataset):
+    return DataLoader(
+        dataset, batch_size=1, shuffle=False, num_workers=0,
+        collate_fn=collate_mvtec3d_unsup, pin_memory=False,
+    )
+
+
+def feature_maps(out, batch):
+    geom_rec = out["geom_rec"].float()
+    geom_t = out["geom_target"].float()
+    e_geo = (geom_rec - geom_t).abs().mean(0, keepdim=True)
+    geom_valid = out.get("geom_valid")
+    if geom_valid is not None:
+        e_geo = e_geo * geom_valid.float()
+    e_tex = (out["tex_rec"].float() - out["tex_target"].float()).abs().mean(
+        0, keepdim=True
+    )
+    e_tex = e_tex * batch["fg_mask"].float()
+    e_sem = 1.0 - F.cosine_similarity(
+        out["sem_rec"].float(), out["sem_target"].float(), dim=1,
+    ).unsqueeze(1)
+    e_sem = F.interpolate(
+        e_sem, size=batch["rgb_target"].shape[-2:], mode="bilinear",
+        align_corners=False,
+    )
+    return e_geo, e_tex, e_sem
+
+
+def collect_stats(args, loader, model, adapter, device):
+    sums = {k: 0.0 for k in ("geo", "tex", "sem")}
+    sqs = {k: 0.0 for k in ("geo", "tex", "sem")}
+    counts = {k: 0 for k in ("geo", "tex", "sem")}
+    with torch.no_grad():
+        for step, raw in enumerate(loader):
+            batch = move_batch(raw, device)
+            clean = adapter_forward(adapter, batch, clean=True)
+            patches = adapter_forward(adapter, batch, clean=False)
+            out = model(
+                patches["rgb_tokens"], patches["pt_tokens"],
+                patches["patch_coords"], patches["token_mask"],
+                patches["token_has_point"], patches["grid_size"],
+                pt_geom_tokens=patches["pt_geom_tokens"],
+                quality=patches["s_P"], r_p=patches["r_P"],
+                rgb_patches=patches["rgb_patches"], num_samples=1,
+                point_geom=patches["point_geom"],
+                point_uv=patches["point_uv"],
+                point_valid=patches["point_valid"],
+                clean_tokens=clean,
+                clean_rgb_patches=clean["rgb_patches"],
+                clean_point_geom=clean["point_geom"],
+                clean_point_uv=clean["point_uv"],
+                clean_point_valid=clean["point_valid"],
+            )
+            e_geo, e_tex, e_sem = feature_maps(out, batch)
+            for key, val in (
+                ("geo", e_geo),
+                ("tex", e_tex),
+                ("sem", e_sem),
+            ):
+                v = val.detach().float().reshape(-1)
+                v = v[torch.isfinite(v)]
+                sums[key] += float(v.sum())
+                sqs[key] += float((v * v).sum())
+                counts[key] += int(v.numel())
+            if (step + 1) % 4 == 0:
+                print(f"[calib] {step + 1}/{len(loader)}", flush=True)
+    stats = {}
+    for key in ("geo", "tex", "sem"):
+        n = max(counts[key], 1)
+        mean = sums[key] / n
+        var = max(sqs[key] / n - mean * mean, 1e-8)
+        stats[key] = {"mean": float(mean), "std": float(np.sqrt(var))}
+    return stats
+
+
 def main() -> None:
     args = build_parser().parse_args()
     if args.device.startswith("cuda") and not torch.cuda.is_available():
@@ -113,20 +214,11 @@ def main() -> None:
     if device.type == "cuda":
         torch.cuda.manual_seed_all(args.seed)
 
-    H, W = int(args.native_hw[0]), int(args.native_hw[1])
-    dataset = MVTec3DUnsupDataset(
-        root=args.data_root, class_name=args.class_name, split=args.split,
-        patch_size=args.patch_size, out_hw=(H, W),
-        max_tokens=args.max_tokens, max_points=args.max_points,
-        train_mask=False, seed=args.seed,
-    )
+    dataset = make_dataset(args, args.split)
+    dataset = balanced_subset(dataset, args.limit_samples)
     H, W = dataset.out_hw
     gy, gx = H // args.patch_size, W // args.patch_size
-    dataset = balanced_subset(dataset, args.limit_samples)
-    loader = DataLoader(
-        dataset, batch_size=1, shuffle=False, num_workers=0,
-        collate_fn=collate_mvtec3d_unsup, pin_memory=False,
-    )
+    loader = make_loader(dataset)
 
     extractor = PatchFeatureExtractor(
         device=device, rgb_ckpt_path=args.rgb_ckpt,
@@ -139,7 +231,9 @@ def main() -> None:
         point_scale=args.point_scale,
     ).to(device)
     extractor.eval(); adapter.eval()
-    model = UnsupPureDualUNet(patch_size=args.patch_size).to(device)
+    model = UnsupPureDualUNet(
+        patch_size=args.patch_size, recon_mode=args.recon_mode,
+    ).to(device)
     ckpt = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
     state = ckpt.get("model", ckpt)
     missing, unexpected = model.load_state_dict(state, strict=False)
@@ -148,6 +242,27 @@ def main() -> None:
 
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+    stats_path = Path(args.calib_json) if args.calib_json else (
+        out_dir / "calib_stats.json"
+    )
+    if stats_path.is_file():
+        stats = json.loads(stats_path.read_text(encoding="utf-8"))
+        print(f"[calib] loaded {stats_path}")
+    elif args.recon_mode != "pixel":
+        try:
+            calib_ds = make_dataset(args, args.calib_split, args.calib_samples)
+            calib_loader = make_loader(calib_ds)
+            stats = collect_stats(args, calib_loader, model, adapter, device)
+            stats_path.write_text(
+                json.dumps(stats, indent=2) + "\n", encoding="utf-8",
+            )
+            print(f"[calib] wrote {stats_path}")
+        except Exception as exc:
+            print(f"[warn] calibration failed ({exc}); fallback mean=0 std=1")
+            stats = {k: {"mean": 0.0, "std": 1.0} for k in ("geo", "tex", "sem")}
+    else:
+        stats = {k: {"mean": 0.0, "std": 1.0} for k in ("geo", "tex", "sem")}
+
     rows, image_scores, image_labels = [], [], []
     pixel_scores, pixel_labels, maps, gts = [], [], [], []
     saved_anom = saved_good = 0
@@ -155,6 +270,7 @@ def main() -> None:
     with torch.no_grad():
         for step, raw in enumerate(loader):
             batch = move_batch(raw, device)
+            clean = adapter_forward(adapter, batch, clean=True)
             patches = adapter_forward(adapter, batch, clean=False)
             out = model(
                 patches["rgb_tokens"], patches["pt_tokens"],
@@ -167,14 +283,29 @@ def main() -> None:
                 point_geom=patches["point_geom"],
                 point_uv=patches["point_uv"],
                 point_valid=patches["point_valid"],
+                clean_tokens=clean,
+                clean_rgb_patches=clean["rgb_patches"],
+                clean_point_geom=clean["point_geom"],
+                clean_point_uv=clean["point_uv"],
+                clean_point_valid=clean["point_valid"],
             )
-            e2d = (out["rgb_rec_mean"] - batch["rgb_target"]).abs().mean(
-                1, keepdim=True
-            )
-            e3d = (out["depth_rec_mean"] - batch["depth_target"]).abs() * \
-                batch["depth_valid"]
-            std = out["rgb_rec_std"].mean(1, keepdim=True)
-            anom = (e2d + out["w1"] * e3d) / (std + 0.1)
+            if args.recon_mode == "pixel":
+                e2d = (out["rgb_rec_mean"] - batch["rgb_target"]).abs().mean(
+                    1, keepdim=True
+                )
+                e3d = (out["depth_rec_mean"] - batch["depth_target"]).abs() * \
+                    batch["depth_valid"]
+                std = out["rgb_rec_std"].mean(1, keepdim=True)
+                anom = (e2d + out["w1"] * e3d) / (std + 0.1)
+            else:
+                e_geo, e_tex, e_sem = feature_maps(out, batch)
+                def norm(x, key):
+                    return (x - stats[key]["mean"]) / max(stats[key]["std"], 1e-6)
+                anom = (
+                    out["w1"] * norm(e_geo, "geo")
+                    + norm(e_tex, "tex")
+                    + norm(e_sem, "sem")
+                )
 
             oh = int(batch["orig_height"][0]); ow = int(batch["orig_width"][0])
             a = anom[0, 0, :oh, :ow].cpu().numpy()
@@ -225,22 +356,33 @@ def main() -> None:
         float(roc_auc_score(pl, ps))
         if len(np.unique(pl)) > 1 else float("nan")
     )
-    au_pro = float("nan")
+    aupros = {}
+    pro_1 = float("nan")
     try:
-        au_pro, _ = calculate_au_pro(
-            gts, maps, integration_limit=0.3,
-        )
+        for limit in (0.3, 0.01):
+            value, curve = calculate_au_pro(
+                gts, maps, integration_limit=limit, num_thresholds=1000,
+            )
+            aupros[f"{limit:g}"] = float(value)
+            if abs(limit - 0.01) < 1e-12:
+                pro_1 = float(np.interp(
+                    0.01, np.asarray(curve[0]), np.asarray(curve[1])
+                ))
     except Exception as exc:
         print("[warn] AUPRO failed:", exc)
 
     metrics = {
         "class": args.class_name, "split": args.split,
         "checkpoint": args.checkpoint,
+        "recon_mode": args.recon_mode,
         "n_samples": len(dataset),
-        "num_samples": args.num_samples,
+        "calib": stats,
         "image_auroc": image_auroc,
         "pixel_auroc": pixel_auroc,
-        "aupro": au_pro,
+        "aupro": aupros.get("0.3", float("nan")),
+        "aupro_0.3": aupros.get("0.3", float("nan")),
+        "aupro_0.01": aupros.get("0.01", float("nan")),
+        "pro_1pct": pro_1,
         "aupro_limit": 0.3,
     }
     (out_dir / "metrics.json").write_text(

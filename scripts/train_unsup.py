@@ -48,6 +48,18 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--depth-scale", default=10.0, type=float)
     p.add_argument("--block-size", default=16, type=int)
     p.add_argument("--mask-ratio", default=0.45, type=float)
+    p.add_argument("--mask-mode", default="asymmetric",
+                   choices=("none", "symmetric", "asymmetric"))
+    p.add_argument("--recon-mode", default="feature",
+                   choices=("pixel", "feature", "both"))
+    p.add_argument("--w-geo", default=1.0, type=float)
+    p.add_argument("--w-tex", default=1.0, type=float)
+    p.add_argument("--w-sem", default=0.1, type=float)
+    p.add_argument("--w-quality", default=0.1, type=float)
+    p.add_argument("--w-kl", default=0.0, type=float)
+    p.add_argument("--remove-plane", action=argparse.BooleanOptionalAction,
+                   default=None,
+                   help="override automatic plane-removal detection")
     p.add_argument("--limit-batches", default=0, type=int)
     p.add_argument("--limit-samples", default=0, type=int)
     p.add_argument("--output-dir", default="checkpoints/unsup_recon_rope")
@@ -113,8 +125,9 @@ def main() -> None:
         patch_size=args.patch_size, out_hw=(H, W),
         max_tokens=args.max_tokens, max_points=args.max_points,
         depth_scale=args.depth_scale, block_size=args.block_size,
-        mask_ratio=args.mask_ratio, train_mask=True, seed=args.seed,
-        limit_samples=args.limit_samples,
+        mask_ratio=args.mask_ratio, mask_mode=args.mask_mode,
+        train_mask=True, seed=args.seed,
+        limit_samples=args.limit_samples, remove_plane=args.remove_plane,
     )
     H, W = dataset.out_hw
     gy, gx = H // args.patch_size, W // args.patch_size
@@ -145,8 +158,12 @@ def main() -> None:
 
     model = UnsupPureDualUNet(
         patch_size=args.patch_size, style_dim=32,
+        recon_mode=args.recon_mode,
     ).to(device)
-    criterion = UnsupervisedReconstructionLoss()
+    criterion = UnsupervisedReconstructionLoss(
+        w_geo=args.w_geo, w_tex=args.w_tex, w_sem=args.w_sem,
+        w_quality=args.w_quality, w_kl=args.w_kl,
+    )
     optimizer = torch.optim.AdamW(
         [p for p in model.parameters() if p.requires_grad],
         lr=args.lr, weight_decay=args.weight_decay,
@@ -167,9 +184,11 @@ def main() -> None:
     for epoch in range(args.epochs):
         start = time.time()
         running = {}
+        n_batches = 0
         for step, raw in enumerate(loader):
             if args.limit_batches and step >= args.limit_batches:
                 break
+            n_batches += 1
             batch = move_batch(raw, device)
             with torch.no_grad():
                 clean = adapter_forward(adapter, batch, clean=True)
@@ -188,8 +207,14 @@ def main() -> None:
                     point_uv=patches["point_uv"],
                     point_valid=patches["point_valid"],
                     clean_tokens=clean,
+                    clean_rgb_patches=clean["rgb_patches"],
+                    clean_point_geom=clean["point_geom"],
+                    clean_point_uv=clean["point_uv"],
+                    clean_point_valid=clean["point_valid"],
                 )
-                losses = criterion(out, batch)
+                losses = criterion(
+                    out, batch, recon_mode=args.recon_mode,
+                )
                 loss = losses["total"] / max(args.accum_steps, 1)
             scaler.scale(loss).backward()
             if (step + 1) % args.accum_steps == 0:
@@ -218,13 +243,13 @@ def main() -> None:
             "model": model.state_dict(),
             "args": vars(args),
             "epoch": epoch,
-            "loss": {k: v / max(step + 1, 1) for k, v in running.items()},
+            "loss": {k: v / max(n_batches, 1) for k, v in running.items()},
             "seconds": time.time() - start,
         }
         torch.save(ckpt, out_dir / "last.pt")
         print(
             f"[epoch {epoch:03d}] "
-            + " ".join(f"{k}={v / max(step + 1, 1):.4f}"
+            + " ".join(f"{k}={v / max(n_batches, 1):.4f}"
                        for k, v in running.items())
             + f" seconds={time.time() - start:.1f}",
             flush=True,

@@ -84,6 +84,7 @@ class MVTec3DUnsupDataset(Dataset):
         depth_scale: float = 10.0,
         block_size: int = 16,
         mask_ratio: float = 0.45,
+        mask_mode: str = "asymmetric",
         train_mask: bool = True,
         seed: int = 0,
         limit_samples: int = 0,
@@ -98,6 +99,9 @@ class MVTec3DUnsupDataset(Dataset):
         self.depth_scale = float(depth_scale)
         self.block_size = int(block_size)
         self.mask_ratio = float(mask_ratio)
+        self.mask_mode = str(mask_mode)
+        if self.mask_mode not in ("none", "symmetric", "asymmetric"):
+            raise ValueError(f"unknown mask_mode: {mask_mode}")
         self.train_mask = bool(train_mask)
         self.seed = int(seed)
 
@@ -232,8 +236,18 @@ class MVTec3DUnsupDataset(Dataset):
         rgb_patches = rgb_patches_clean.copy()
         block_mask = np.zeros((H, W), dtype=np.float32)
         block_token_mask = np.zeros(gy * gx, dtype=bool)
-        if self.train_mask and self.split in ("train", "val"):
+        mask_type = "none"
+        if self.train_mask and self.split in ("train", "val") and \
+                self.mask_mode != "none":
             rng = np.random.default_rng(self.seed + 100003 + idx)
+            if self.mask_mode == "symmetric":
+                choice = 0
+            else:
+                choice = int(rng.integers(0, 3))
+            mask_type = ("symmetric", "point_missing", "rgb_missing")[choice]
+            mask_rgb = mask_type in ("symmetric", "rgb_missing")
+            mask_pts = mask_type in ("symmetric", "point_missing")
+
             bs = self.block_size
             by, bx = int(np.ceil(H / bs)), int(np.ceil(W / bs))
             fg_block = (
@@ -259,14 +273,19 @@ class MVTec3DUnsupDataset(Dataset):
             for k, (yy, xx) in enumerate(coords):
                 if block_mask[yy * p:(yy + 1) * p, xx * p:(xx + 1) * p].any():
                     block_token_mask[k] = True
-            rgb_patches[block_token_mask] = 0.0
-            keep_pts = ~block_token_mask[tok]
-            pts, uv, tok, labels, pvalid = (
-                pts[keep_pts], uv[keep_pts], tok[keep_pts],
-                labels[keep_pts], pvalid[keep_pts],
-            )
-            counts = np.bincount(tok, minlength=gy * gx) if len(tok) else np.zeros(gy * gx)
-            pt_valid = counts > 0
+
+            if mask_rgb:
+                rgb_patches[block_token_mask] = 0.0
+            if mask_pts:
+                keep_pts = ~block_token_mask[tok]
+                pts, uv, tok, labels, pvalid = (
+                    pts[keep_pts], uv[keep_pts], tok[keep_pts],
+                    labels[keep_pts], pvalid[keep_pts],
+                )
+                counts = np.bincount(
+                    tok, minlength=gy * gx
+                ) if len(tok) else np.zeros(gy * gx)
+                pt_valid = counts > 0
 
         clean_counts = np.bincount(
             (np.nonzero(valid_c)[0] // p) * gx
@@ -318,6 +337,7 @@ class MVTec3DUnsupDataset(Dataset):
             "fg_mask": torch.from_numpy(fg_c[None].astype(np.float32)),
             "block_mask": torch.from_numpy(block_mask[None]),
             "block_token_mask": torch.from_numpy(block_token_mask),
+            "mask_type": mask_type,
             "gt_mask": torch.from_numpy((gt_c > 0)[None].astype(np.float32)),
             "label": int(label),
             "defect": defect,
@@ -383,6 +403,7 @@ def collate_mvtec3d_unsup(batch: list[dict]) -> dict:
         "fg_mask": torch.stack([x["fg_mask"] for x in batch]),
         "block_mask": torch.stack([x["block_mask"] for x in batch]),
         "gt_mask": torch.stack([x["gt_mask"] for x in batch]),
+        "mask_type": [x["mask_type"] for x in batch],
         "label": torch.tensor([x["label"] for x in batch], dtype=torch.long),
         "defect": [x["defect"] for x in batch],
         "sample_id": [x["sample_id"] for x in batch],
