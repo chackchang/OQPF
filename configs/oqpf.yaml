@@ -52,7 +52,6 @@ warmup_epochs: 5
 
 # loss -----------------------------------------------------------------------
 w_seg: 2.0
-w_quality: 2.0
 pt_balance_ratio: 0.0    # disabled: keep hard boundary points
 pt_rare_classes: [2, 3, 4]
 

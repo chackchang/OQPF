@@ -44,7 +44,7 @@ class UnsupervisedReconstructionLoss(nn.Module):
     def __init__(
         self, w_rgb: float = 1.0, w_depth: float = 1.0,
         w_ssim: float = 0.5, w_feat: float = 0.1,
-        w_quality: float = 0.1, w_kl: float = 0.001,
+        w_kl: float = 0.001,
         block_weight: float = 2.0,
     ):
         super().__init__()
@@ -52,7 +52,6 @@ class UnsupervisedReconstructionLoss(nn.Module):
         self.w_depth = float(w_depth)
         self.w_ssim = float(w_ssim)
         self.w_feat = float(w_feat)
-        self.w_quality = float(w_quality)
         self.w_kl = float(w_kl)
         self.block_weight = float(block_weight)
 
@@ -86,17 +85,12 @@ class UnsupervisedReconstructionLoss(nn.Module):
         else:
             l_feat = out["feat_rec"].sum() * 0.0
 
-        mask = batch["token_mask"].float().unsqueeze(-1)
-        l_quality = (
-            (out["s_hat"].float() - out["s_P"].float()).pow(2) * mask
-        ).sum() / mask.sum().clamp_min(1e-6)
         l_kl = out["kl"]
 
         total = (
             self.w_rgb * (l_rgb + self.w_ssim * l_ssim)
             + self.w_depth * l_depth
             + self.w_feat * l_feat
-            + self.w_quality * l_quality
             + self.w_kl * l_kl
         )
         return {
@@ -105,6 +99,5 @@ class UnsupervisedReconstructionLoss(nn.Module):
             "depth": l_depth,
             "ssim": l_ssim,
             "feat": l_feat,
-            "quality": l_quality,
             "kl": l_kl,
         }

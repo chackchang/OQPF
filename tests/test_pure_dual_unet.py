@@ -60,7 +60,7 @@ class PureDualUNetTest(unittest.TestCase):
         out = self._forward(roi_labels=self.roi_labels)
         self.assertEqual(tuple(out["img_logits"].shape), (1, self.c, 32, 32))
         criterion = PureDualUNetLoss(
-            w_seg=1.0, w_quality=1.0, w_kl_style=0.005
+            w_seg=1.0, w_kl_style=0.005
         )
         losses = criterion(
             out,

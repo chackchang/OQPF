@@ -152,7 +152,6 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--grad-clip", default=1.0, type=float)
     # loss weights
     p.add_argument("--w-seg", default=2.0, type=float)
-    p.add_argument("--w-quality", default=2.0, type=float)
     p.add_argument("--pt-balance-ratio", default=0.0, type=float,
                    help="common:rare point sampling ratio; 0 disables")
     p.add_argument("--pt-rare-classes", nargs="+", type=int, default=[2],
@@ -484,7 +483,6 @@ def build_components_native(args, device, meta):
     ).to(device)
     criterion = PureDualUNetLoss(
         w_seg=args.w_seg,
-        w_quality=args.w_quality,
         w_kl_style=getattr(args, "w_kl_style", 0.005),
         pt_balance_ratio=getattr(args, "pt_balance_ratio", 0.0),
         pt_rare_classes=getattr(args, "pt_rare_classes", [2]),

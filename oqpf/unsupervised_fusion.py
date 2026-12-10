@@ -74,9 +74,6 @@ class UnsupPureDualUNet(nn.Module):
         self.rgb_head = nn.Conv2d(32, 3, 3, padding=1)
         self.depth_head = nn.Conv2d(32, 1, 3, padding=1)
         self.feat_head = nn.Conv2d(2 * c8, c8, 1)
-        self.quality_head = nn.Sequential(
-            nn.Linear(pt_dim + 20, 128), nn.GELU(), nn.Linear(128, 1)
-        )
 
     def quality_gate(self, qmap: torch.Tensor, level: int = 0) -> torch.Tensor:
         floor = torch.sigmoid(self.gate_floors[level])
@@ -275,13 +272,6 @@ class UnsupPureDualUNet(nn.Module):
         depth_rec = self.depth_head(hr)            # [k, 1, H, W]
         feat_rec = self.feat_head(f8.unsqueeze(0))  # [1, c8, h8, w8]
 
-        geom_tokens = (
-            pt_geom_tokens if pt_geom_tokens is not None
-            else pt_tokens.new_zeros((1, pt_tokens.shape[1], 20))
-        )
-        s_hat = self.quality_head(
-            torch.cat([pt_tokens, geom_tokens], dim=-1)
-        )
         target = self._target_features(
             clean_tokens, patch_coords, token_mask, grid_size
         ) if clean_tokens is not None else None
@@ -298,7 +288,6 @@ class UnsupPureDualUNet(nn.Module):
             "feat_rec": feat_rec,
             "feat_target": target,
             "w1": w1.unsqueeze(0),
-            "s_hat": s_hat,
             "s_P": quality,
             "token_mask": token_mask,
             "token_has_point": token_has_point,

@@ -330,9 +330,6 @@ class PureDualUNet(nn.Module):
         self.bottleneck_aspp = BottleneckASPP(2 * c8, 128)
         self.decoder = StyleModulatedUNetDecoder(c1, c2, c4, c8, style_dim)
         self.img_head = nn.Conv2d(32, num_classes, 3, padding=1)
-        self.quality_head = nn.Sequential(
-            nn.Linear(pt_dim + 20, 128), nn.GELU(), nn.Linear(128, 1)
-        )
         self.pt_geom_proj = nn.Sequential(
             nn.Linear(10, 64), nn.LayerNorm(64), nn.GELU()
         )
@@ -434,12 +431,6 @@ class PureDualUNet(nn.Module):
         if quality is None:
             quality = rgb_tokens.new_zeros((b, n, 1))
         device = rgb_tokens.device
-
-        s_hat = self.quality_head(torch.cat(
-            [pt_tokens, pt_geom_tokens], dim=-1
-        )) if pt_geom_tokens is not None else self.quality_head(
-            torch.cat([pt_tokens, pt_tokens.new_zeros((b, n, 20))], dim=-1)
-        )
 
         gy, gx = int(grid_size[0]), int(grid_size[1])
         boxes = []
@@ -706,7 +697,6 @@ class PureDualUNet(nn.Module):
             "logvar_style_post": style_out["logvar_post"] if style_out else None,
             "pt_logits": pt_logits,
             "pt_uncertainty": pt_uncertainty,
-            "s_hat": s_hat,
             "s_P": quality,
             "has_point_ctx": token_has_point,
             "token_mask": token_mask,

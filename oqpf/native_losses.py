@@ -152,7 +152,6 @@ class PureDualUNetLoss(nn.Module):
     def __init__(
         self,
         w_seg: float = 2.0,
-        w_quality: float = 2.0,
         w_kl_style: float = 0.005,
         pt_balance_ratio: float = 0.0,
         pt_rare_classes: list[int] | None = None,
@@ -162,7 +161,6 @@ class PureDualUNetLoss(nn.Module):
     ):
         super().__init__()
         self.w_seg = float(w_seg)
-        self.w_quality = float(w_quality)
         self.w_kl_style = float(w_kl_style)
         self.pt_balance_ratio = float(pt_balance_ratio)
         self.pt_rare_classes = list(
@@ -273,14 +271,6 @@ class PureDualUNetLoss(nn.Module):
         pt_dice = torch.stack(pt_dice).mean() if pt_dice else zero
         loss_seg = 0.5 * (img_ce + pt_ce) + 0.5 * (img_dice + pt_dice)
 
-        if out.get("s_hat") is not None and out.get("s_P") is not None:
-            loss_quality = _weighted_mean(
-                (out["s_hat"] - out["s_P"]).pow(2).squeeze(-1),
-                token_mask.float(),
-            )
-        else:
-            loss_quality = zero
-
         loss_kl_style = zero
         if (
             out.get("mu_style_post") is not None
@@ -299,13 +289,11 @@ class PureDualUNetLoss(nn.Module):
 
         total = (
             self.w_seg * loss_seg
-            + self.w_quality * loss_quality
             + self.w_kl_style * float(style_kl_scale) * loss_kl_style
         )
         return {
             "total": total,
             "seg": loss_seg,
-            "quality": loss_quality,
             "kl_style": loss_kl_style,
         }
 
