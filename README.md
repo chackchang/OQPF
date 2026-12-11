@@ -71,6 +71,35 @@ UV coordinate. Columns: RGB, GT Mask, Pred Mask, PT-Head prediction.
 Dense RGB-head prediction overlaid on the native RGB frame. Columns: RGB,
 GT Mask, Pred Mask, RGB-Head prediction.
 
+## Ablation: Local U-Net Stream
+
+The full model keeps the 1x-1/4x local dual-stream U-Net. The token-only
+variant removes `rgb_encoder`, `pt_encoder`, `fuse_convs`, `bottleneck_aspp`
+and the decoder, and predicts the mask directly from the fused 1/8x token
+features followed by 8x bilinear upsampling (`--no-use-local-unet`).
+
+<p align="center">
+  <img src="docs/assets/ablation_local_unet_val.jpg" alt="Local U-Net ablation on validation frames" width="100%">
+</p>
+
+<p align="center"><em>Figure 2. Validation comparison on four held-out WAAM frames. Columns: RGB, ground truth mask, token-only mask, full dual-stream mask, and the full mask overlaid on the RGB frame. Colors: bead (gray), depression (red), spatter (blue), lack-of-fusion (yellow).</em></p>
+
+| Metric (val) | Full dual-stream | Token-only | Delta |
+|---|---|---|---|
+| defect_miou | **0.5348** | 0.4965 | -0.0383 |
+| fg_miou | **0.4954** | 0.4718 | -0.0236 |
+| depression img / pt IoU | **0.5200 / 0.5227** | 0.4813 / 0.4860 | -0.0387 / -0.0367 |
+| lack-of-fusion img / pt IoU | **0.5499 / 0.5823** | 0.5279 / 0.5251 | -0.0220 / -0.0572 |
+| bead img / pt IoU | **0.8963 / 0.8916** | 0.8757 / 0.8784 | -0.0206 / -0.0132 |
+| image mIoU | **0.5931** | 0.5767 | -0.0164 |
+| point mIoU | **0.5799** | 0.5517 | -0.0282 |
+| mean mIoU | **0.5865** | 0.5642 | -0.0223 |
+
+Both variants were stopped early: the full model at epoch 30 (best epoch 19)
+and token-only at epoch 34 (best epoch 32). The local streams contribute most
+to depression and point-head lack-of-fusion, where fine boundaries and small
+defects are lost by 8x upsampling of the 1/8x token grid.
+
 ## Layout
 
 ```
