@@ -86,20 +86,20 @@ features followed by 8x bilinear upsampling (`--no-use-local-unet`).
 
 | Metric (val) | Full dual-stream | Token-only | Delta |
 |---|---|---|---|
-| defect_miou | **0.5411** | 0.4969 | -0.0442 |
-| fg_miou | **0.5025** | 0.4710 | -0.0315 |
-| depression img / pt IoU | **0.5125 / 0.5150** | 0.4841 / 0.4891 | -0.0284 / -0.0259 |
-| lack-of-fusion img / pt IoU | **0.5851 / 0.6250** | 0.5198 / 0.5221 | -0.0653 / -0.1029 |
-| bead img / pt IoU | **0.8918 / 0.8909** | 0.8753 / 0.8776 | -0.0165 / -0.0133 |
-| image mIoU | **0.5977** | 0.5756 | -0.0221 |
-| point mIoU | **0.5897** | 0.5528 | -0.0369 |
-| mean mIoU | **0.5937** | 0.5642 | -0.0295 |
+| defect_miou | **0.5411** | 0.5064 | -0.0347 |
+| fg_miou | **0.5025** | 0.4802 | -0.0223 |
+| depression img / pt IoU | **0.5125 / 0.5150** | 0.4812 / 0.4803 | -0.0313 / -0.0347 |
+| lack-of-fusion img / pt IoU | **0.5851 / 0.6250** | 0.5554 / 0.5773 | -0.0297 / -0.0477 |
+| bead img / pt IoU | **0.8918 / 0.8909** | 0.8730 / 0.8743 | -0.0188 / -0.0166 |
+| image mIoU | **0.5977** | 0.5817 | -0.0160 |
+| point mIoU | **0.5897** | 0.5621 | -0.0276 |
+| mean mIoU | **0.5937** | 0.5719 | -0.0218 |
 
-Both rows use the EMA checkpoints (`best_defect_ema.pt`). The full model was
-resumed to 50 epochs (best epoch 33); token-only was stopped at epoch 34
-(best epoch 32). The local streams contribute most to depression and
-point-head lack-of-fusion, where fine boundaries and small defects are lost
-by 8x upsampling of the 1/8x token grid.
+Both models were trained for 50 epochs and evaluated with their EMA
+checkpoints (`best_defect_ema.pt`; full: epoch 33, token-only: epoch 49).
+The local streams contribute most to depression and point-head
+lack-of-fusion, where fine boundaries and small defects are lost by 8x
+upsampling of the 1/8x token grid.
 
 ## Layout
 
